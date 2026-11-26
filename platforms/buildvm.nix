@@ -325,7 +325,7 @@ in
     };
 
     systemd.services.chromium-cdp = lib.optionalAttrs config.nixflakes.buildvm.desktop {
-      description = "Chromium on :21 with CDP on 9222 (forwarded to ai at 127.0.0.1:9225)";
+      description = "CloakBrowser on :21 with CDP on 9222 (stealth build; forwarded to ai at 127.0.0.1:9225)";
       wantedBy = [ "multi-user.target" ];
       after = [ "bot-xvnc.service" ];
       unitConfig.StartLimitIntervalSec = 0;  # same reasoning as bot-xvnc
@@ -336,8 +336,11 @@ in
         Environment = "DISPLAY=:21 XAUTHORITY=/run/bot-browser/Xauthority";
         # The guest kernel keeps user namespaces unprivileged-off, so the wrapper needs --no-sandbox
         # (the bot-desktop launches the same way).
+        # CloakBrowser (stealth-patched Chromium): the harness attaches via CDP, and source-level
+        # patches keep navigator.webdriver and the CDP artifacts off, which Cloudflare's Turnstile
+        # attestation rejects on stock builds.
         ExecStart = ''
-          ${pkgs.chromium}/bin/chromium --no-sandbox --new-window \
+          ${pkgs.cloakbrowser}/bin/chrome --no-sandbox --new-window \
             --remote-debugging-port=9222 --user-data-dir=/var/lib/bot-browser/profile \
             --no-first-run --no-default-browser-check
         '';
