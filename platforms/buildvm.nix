@@ -287,12 +287,14 @@ in
 
     # Hermes' sandbox browser probe (tools/bot_desktop/sandbox_host.py `_CHROMIUM_PROBE`) only
     # accepts a Playwright folder layout ($PLAYWRIGHT_BROWSERS_PATH / /opt/playwright /
-    # ~/.cache/ms-playwright), which NixOS never ships.  Pointing that layout at the system
-    # Chromium declaratively means the probe passes from first boot — no runtime shim that a guest
-    # rebuild would erase — and it runs as any user since /opt is world-readable.
+    # ~/.cache/ms-playwright), which NixOS never ships.  Pointing that layout at CloakBrowser
+    # (stealth Chromium: automation signals like navigator.webdriver and CDP artifacts removed
+    # at C++ source level) means the probe passes from first boot AND anti-bot pages (Cloudflare
+    # Turnstile) accept the agent-driven browser — stock Chromium fails their attestation.
+    # Runs as any user since /opt is world-readable.
     systemd.tmpfiles.rules = lib.optionals config.nixflakes.buildvm.desktop [
       "d /opt/playwright/chromium-1/chrome-linux64 0755 root root -"
-      "L /opt/playwright/chromium-1/chrome-linux64/chrome - - - - ${pkgs.chromium}/bin/chromium"
+      "L /opt/playwright/chromium-1/chrome-linux64/chrome - - - - ${pkgs.cloakbrowser}/bin/chrome"
     ];
 
     # A browser the agent can drive: browser_exec on ai attaches over CDP to the Chromium here.

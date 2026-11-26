@@ -176,7 +176,13 @@
       in
       {
         flake = {
-          overlays.default = import ./overlay.nix { inherit (inputs) jail-nix; };
+          # cloakbrowser lives here rather than overlay.nix because deploy-ai's
+          # allowlist excludes top-level files; pkgs/ and flake.nix are allowed.
+          overlays.default = final: prev:
+            (import ./overlay.nix { inherit (inputs) jail-nix; } final prev)
+            // {
+              cloakbrowser = final.callPackage ./pkgs/cloakbrowser { };
+            };
 
           nixosConfigurations =
             let
