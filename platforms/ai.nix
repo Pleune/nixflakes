@@ -540,7 +540,7 @@ in
   # No --account here: the phone number must not reach the unit file or the repo, and with exactly
   # one account linked into the datadir signal-cli infers it.  Link the device once (the phone:
   # Settings -> Linked Devices -> Link New Device, or paste the URI):
-  #   sudo -u hermes signal-cli --datadir /var/lib/signal-cli link -n "HermesAgent"
+  #   sudo -u hermes signal-cli --data-dir /var/lib/signal-cli link -n "HermesAgent"
   # Until it is linked the daemon exits ("no accounts registered") and systemd retries -- harmless,
   # and deliberately NOT in deploy-ai.healthUnits, so an unlinked device cannot fail a deploy.
   systemd.services.signal-cli = {
@@ -549,7 +549,7 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     serviceConfig = {
-      ExecStart = "${pkgs.signal-cli}/bin/signal-cli --datadir /var/lib/signal-cli daemon --http 127.0.0.1:8084";
+      ExecStart = "${pkgs.signal-cli}/bin/signal-cli --data-dir /var/lib/signal-cli daemon --http 127.0.0.1:8084";
       User = "hermes";
       Group = "hermes";
       # StateDirectory's mode+owner makes the datadir group-writable for `hermes`, so a member of
