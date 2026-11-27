@@ -294,7 +294,9 @@ in
     # Runs as any user since /opt is world-readable.
     systemd.tmpfiles.rules = lib.optionals config.nixflakes.buildvm.desktop [
       "d /opt/playwright/chromium-1/chrome-linux64 0755 root root -"
-      "L /opt/playwright/chromium-1/chrome-linux64/chrome - - - - ${pkgs.cloakbrowser}/bin/chrome"
+      # L+ forces the symlink: plain L leaves a previously-created target (stock
+      # Chromium from an older generation) in place forever.
+      "L+ /opt/playwright/chromium-1/chrome-linux64/chrome - - - - ${pkgs.cloakbrowser}/bin/chrome"
     ];
 
     # A browser the agent can drive: browser_exec on ai attaches over CDP to the Chromium here.
