@@ -1,7 +1,7 @@
 # The Hermes agent's execution host: a NixOS guest on ai, reachable over ssh.
 # It is also the build machine for ai's own system, so its store holds most of the closure and
 # ai's root filesystem stays small.
-{ config, inputs, lib, pkgs, ... }:
+{ config, inputs, lib, packages, pkgs, ... }:
 with lib;
 let
   # The guest's outbound identity is the single ai <-> buildvm keypair, grafted into ~builder/.ssh by
@@ -230,6 +230,14 @@ in
       deploy-rs
       jq
       python3 # Hermes' sandbox CDP port relay runs `python3 -c` inside the guest via ssh
+
+      # The pi coding agent (mitchpi) is the guest's coding engine: Hermes delegates
+      # substantial coding work to it via `pi-run` (see pkgs/pi-run and the
+      # mitchpi-coding Hermes skill).  `packages` is this flake's perSystem packages
+      # (flake.nix specialArgs), so the guest gets the exact build `nix build .#mitchpi`
+      # produces — jail wrapper, AGENTS.md rules, extensions, and skills included.
+      packages.mitchpi
+      (callPackage ../pkgs/pi-run { pi = packages.mitchpi; })
     ] ++ optionals config.nixflakes.buildvm.desktop (with pkgs; [
       tigervnc # Xvnc
       xfwm4
@@ -255,6 +263,39 @@ in
       # allowlist, and only the guest needs this package.
       (callPackage ../pkgs/cua-driver { })
     ]);
+
+    # pi's provider catalog: the Strata instance ai serves (nixflakes.services.strata in
+    # platforms/ai.nix, and the very server Hermes itself runs on), so pi needs no
+    # credentials and runs on the same model as the agent delegating to it.  The
+    # session-affinity header gives pi its own KV slot (Strata holds one per session,
+    # and the server's parallel=2 leaves room for Hermes + pi).  `mitchpi`'s jail
+    # (config/pi-coding-agent/profile.nix) bind-mounts ~/.pi/agent/models.json, so
+    # tmpfiles grafts the /etc declaration onto the builder user's pi state dir at
+    # boot; pi writes sessions/auth elsewhere under ~/.pi/agent, never back into this file.
+    environment.etc."pi/models.json".source =
+      pkgs.writeText "pi-models.json" (
+        builtins.toJSON {
+          "$schema" = "https://raw.githubusercontent.com/earendil-works/pi/main/docs/models-configuration.md";
+          providers.strata = {
+            name = "Strata (local Gyro-M on ai)";
+            baseUrl = "http://ai.home.pleunetowne.com:8080/v1"; # must match platforms/ai.nix providers.strata.api
+            api = "openai-completions";
+            apiKey = "***"; # LAN-unauthenticated endpoint
+            models = [
+              {
+                id = "qwen3.8-flash-next-gyro-gyro-m"; # the id strata-prefetch writes into config.json
+                name = "Gyro-M";
+                reasoning = false;
+                input = [ "text" "image" ];
+                contextWindow = 131072; # what ai serves
+                maxTokens = 8192;
+                headers = { x-strata-session = "pi-agent"; };
+              }
+            ];
+          };
+        }
+        + "\n"
+      );
 
     nix.gc = {
       automatic = true;
@@ -292,7 +333,13 @@ in
     # at C++ source level) means the probe passes from first boot AND anti-bot pages (Cloudflare
     # Turnstile) accept the agent-driven browser — stock Chromium fails their attestation.
     # Runs as any user since /opt is world-readable.
-    systemd.tmpfiles.rules = lib.optionals config.nixflakes.buildvm.desktop [
+    systemd.tmpfiles.rules = [
+      # pi's declared provider catalog (environment.etc above) grafted into the builder
+      # user's pi state dir, which mitchpi's jail bind-mounts; L+ replaces any hand-written
+      # file so the declaration wins on every boot.
+      "d /home/builder/.pi/agent 0755 builder builder -"
+      "L+ /home/builder/.pi/agent/models.json - - - - /etc/pi/models.json"
+    ] ++ lib.optionals config.nixflakes.buildvm.desktop [
       "d /opt/playwright/chromium-1/chrome-linux64 0755 root root -"
       # L+ forces the symlink: plain L leaves a previously-created target (stock
       # Chromium from an older generation) in place forever.
