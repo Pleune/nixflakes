@@ -251,6 +251,7 @@
               jellyfin = mk "jellyfin";
               jump = mk "jump";
               llm = mk "llm";
+              matrix = mk "matrix";
               nas = mk "nas";
               nextcloud = mk "nextcloud";
               notes = mk "notes";
@@ -276,6 +277,7 @@
               jellyfin = homedeploy "jellyfin" { };
               jump = homedeploy "jump" { };
               llm = homedeploy "llm" { };
+              matrix = homedeploy "matrix" { };
               nas = homedeploy "nas" { };
               nextcloud = homedeploy "nextcloud" {
                 # cannot downgrade nextcloud!

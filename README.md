@@ -149,6 +149,39 @@ The `hermes-agent` input is pinned to the unmerged PR branch
 0.19.x-only patch to this repo's patchelf 0.15.2 and fails every pm tool package. Switch
 the url back to `github:NousResearch/hermes-agent` once the PR lands on main.
 
+## Matrix homeserver (`matrix`)
+
+`matrix` runs a Tuwunel homeserver (`services.matrix-tuwunel` — Rust + RocksDB, the maintained
+Conduit successor; Synapse's Python+Postgres footprint is overkill for a homelab container) on
+`https://matrix.pleunetowne.com`. nginx on that FQDN serves Element Web (pre-configured to talk to
+this homeserver), the `/.well-known/matrix/client` + `/server` discovery files (`client` carries
+the CORS header the spec asks for), and proxies `/_matrix`, websockets included, to Tuwunel on
+loopback. Federation rides on 443 because `/.well-known/matrix/server` delegates
+`matrix.pleunetowne.com` to port 443, so 443 is the only opened port: 8448 stays closed and
+`forceSSL`'s port-80 redirect is unreachable.
+
+Registration is token-gated: the secret `matrix_registration.env.age` holds a systemd-style env
+line `TUWUNEL_GLOBAL__REGISTRATION__TOKEN=<token>` fed to Tuwunel through `environmentFile`. A
+token *file* would not work (`DynamicUser` cannot read a root-owned agenix path) and `settings`
+would write the token into the world-readable `tuwunel.toml` in the Nix store. The token must
+exist before boot — Tuwunel refuses to start with registration enabled and no token. TLS uses the
+usual `PT-Matrix.crt/key` agenix pair.
+
+The package carries two workarounds (`platforms/matrix.nix` comment): nixpkgs' cargo setup hook
+always exports `AWS_LC_SYS_USE_SYSTEM=1` and a `JEMALLOC_OVERRIDE` pointing at a nonexistent
+sentinel, while nixpkgs' per-crate fixes for those only apply to the legacy `buildRustCrate` path.
+So `aws-lc` is re-added to Tuwunel's `buildInputs`, and the `jemalloc`/`ldap` build features are
+turned off.
+
+```bash
+nix build --no-link .#nixosConfigurations.matrix.config.system.build.toplevel
+```
+
+Before deploy: provision the `matrix.home.pleunetowne.com` container, point
+`matrix.pleunetowne.com` DNS at it, and add `PT-Matrix.crt/key` plus
+`matrix_registration.env.age` to the secrets repo, each encrypted for the container's host key —
+`nas.matrix` in `secrets.nix`, next to the other container deploy keys.
+
 ## Deploy to all nix homelab components
 ```bash
 # optional update
