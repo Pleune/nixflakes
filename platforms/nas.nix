@@ -504,7 +504,7 @@
   ];
   nixflakes.agenix.enable = true;
   age.secrets."grafana-secret-key" = {
-    file = "${private.secrets}/nextcloud_admin_password.age";
+    file = "${private.secrets}/nas_grafana_secret_key.age";
     group = "grafana";
     mode = "660";
   };
