@@ -640,6 +640,7 @@ in
   # from the tool they describe; a switch moves both at once.  It is a symlink into the store, so it
   # is read-only — the agent writes its own skills under `$HERMES_HOME/skills` instead.
   environment.etc."hermes-skills/deploy-ai/SKILL.md".source = root + /pkgs/deploy-ai/SKILL.md;
+  environment.etc."hermes-skills/minecraft-mod-depcheck".source = root + /skills/minecraft-mod-depcheck;
 
   nixflakes.deploy-ai = {
     enable = true;
