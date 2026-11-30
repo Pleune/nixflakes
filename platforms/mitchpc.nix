@@ -41,6 +41,21 @@
 
   swapDevices = [ ];
 
+  # Compressed in-RAM swap sized to cover all RAM (this box has 32 GiB).
+  # zram, not zswap: this machine has no disk swap, and zswap is only a cache
+  # in front of a backing swap device. Keep zswap off explicitly — if it sat
+  # in front of /dev/zram0 it would intercept and compress evicted pages into
+  # its own pool, so zram never stores them (its size knobs become moot), and
+  # disabling zswap at runtime leaves those pooled pages pinned until they are
+  # invalidated by a swapoff or fault-back. A kernel parameter makes the
+  # disable permanent, from boot.
+  # `memoryPercent = 100` sizes the device's *uncompressed* swap capacity at
+  # full RAM; the compressed footprint is ~1/3 of that with zstd, so filling
+  # zram cannot exhaust physical RAM on typical (compressible) workloads.
+  zramSwap.enable = true;
+  zramSwap.memoryPercent = 100; # zstd is the module default
+  boot.kernelParams = [ "zswap.enabled=0" ];
+
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
   hardware.cpu.intel.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
 
