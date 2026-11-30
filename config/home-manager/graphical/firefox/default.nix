@@ -9,6 +9,23 @@ with lib;
   options.nixflakes.programs.firefox.enable = mkEnableOption "Firefox";
 
   config = mkIf config.nixflakes.programs.firefox.enable {
+    # Make Firefox the default web browser: GNOME (and xdg-settings, file
+    # managers, mail clients) resolve http/https/html through
+    # $XDG_CONFIG_HOME/mimeapps.list, so the mimetypes Firefox's own
+    # .desktop file declares get the firefox.desktop default.
+    xdg.enable = true;
+    xdg.mimeApps = {
+      enable = true;
+      defaultApplications = {
+        "text/html" = "firefox.desktop";
+        "text/xml" = "firefox.desktop";
+        "application/xhtml+xml" = "firefox.desktop";
+        "x-scheme-handler/http" = "firefox.desktop";
+        "x-scheme-handler/https" = "firefox.desktop";
+        "about" = "firefox.desktop";
+      };
+    };
+
     programs.firefox = {
       enable = true;
       package = pkgs.firefox;
