@@ -436,6 +436,24 @@ in
   systemd.services.hermes-agent.serviceConfig.restartTriggers = [ hermesSettingsHash hermesEnvironmentHash ];
   systemd.services.hermes-backend.serviceConfig.restartTriggers = [ hermesSettingsHash hermesEnvironmentHash ];
 
+  # The hermes-agent module hardcodes its state tree `2770` (setgid, group-writable) in tmpfiles
+  # and in the `hermes-agent-setup` activation script, to share gateway + webui.  Both units run
+  # as `hermes` here, and mitch is in the `hermes` group for read access (extraGroups below):
+  # Hermes' runtime-discovery guard (hermes_cli/gateway_runtime_discovery.py `home_mode_unsafe`)
+  # rejects a group-writable HERMES_HOME whenever the owning group holds another user, so every
+  # cron delivery died with `unsafe_control_permissions` on the module's default mode.  Group
+  # write buys nothing here — converge the home dir to `2750`: the group keeps read+traverse, no
+  # user but `hermes` can write.  tmpfiles covers boots (it runs before the gateway units), and
+  # an activation script after `hermes-agent-setup` undoes the module's hardcoded `chmod 2770`
+  # on every switch — so both paths land at the same mode the guard accepts.
+  systemd.tmpfiles.rules = [
+    "d ${config.services.hermes-agent.stateDir}/.hermes 2750 ${config.services.hermes-agent.user} ${config.services.hermes-agent.group} - -"
+  ];
+  system.activationScripts.hermes-home-perms =
+    lib.stringAfter [ "hermes-agent-setup" ] ''
+      chmod 2750 ${config.services.hermes-agent.stateDir}/.hermes
+    '';
+
   # The sandbox browser caches its Chromium probe on the ssh env object for the env's whole
   # lifetime (tools/bot_desktop/sandbox_host.py:149-158 caches None permanently once ssh answers
   # without a Playwright-layout browser), and a guest rebuild/reboot invalidates what was probed.
