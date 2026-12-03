@@ -276,10 +276,15 @@ in
       SIGNAL_HTTP_URL = "http://127.0.0.1:8084";
       # The discord platform registers on DISCORD_BOT_TOKEN alone
       # (plugins/platforms/discord/gateway_env.py); the token comes from environmentFiles below.
-      # These two are plain routing settings: only mitch's user may talk to the bot, and cron /
-      # notification delivery defaults to the #general channel of the Hermes server.
+      # Plain routing settings: only mitch's user may talk to the bot, replies stay thread-based
+      # in the single allowed #general channel of the Hermes server, and the bot answers only when
+      # mentioned (cron / notification delivery goes to the home channel).
       DISCORD_ALLOWED_USERS = "234475400313569280";
       DISCORD_HOME_CHANNEL = "1571677591901962386";
+      DISCORD_ALLOWED_CHANNELS = "1571677591901962386";
+      DISCORD_AUTO_THREAD = "true";
+      DISCORD_FREE_RESPONSE_AUTO_THREAD = "true";
+      DISCORD_REQUIRE_MENTION = "true";
     };
 
     # Merged into $HERMES_HOME/.env at activation, after agenix has decrypted
