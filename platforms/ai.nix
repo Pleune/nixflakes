@@ -443,10 +443,14 @@ in
   # rejects a group-writable HERMES_HOME whenever the owning group holds another user, so every
   # cron delivery died with `unsafe_control_permissions` on the module's default mode.  Group
   # write buys nothing here — converge the home dir to `2750`: the group keeps read+traverse, no
-  # user but `hermes` can write.  tmpfiles covers boots (it runs before the gateway units), and
-  # an activation script after `hermes-agent-setup` undoes the module's hardcoded `chmod 2770`
-  # on every switch — so both paths land at the same mode the guard accepts.
-  systemd.tmpfiles.rules = [
+  # user but `hermes` can write.  tmpfiles covers boots (it runs before the gateway units) and
+  # must come FIRST: systemd-tmpfiles keeps the first rule for a path and ignores later
+  # duplicates, so an appended rule loses to the module's `2770` (confirmed live: "Duplicate
+  # line for path "/var/lib/hermes/.hermes", ignoring").  An activation script after
+  # `hermes-agent-setup` undoes the module's hardcoded `chmod 2770` on every switch, and
+  # `systemd-tmpfiles-resetup` — which activation restarts after the scripts run — now re-applies
+  # our first rule, so both paths land at the mode the guard accepts.
+  systemd.tmpfiles.rules = lib.mkBefore [
     "d ${config.services.hermes-agent.stateDir}/.hermes 2750 ${config.services.hermes-agent.user} ${config.services.hermes-agent.group} - -"
   ];
   system.activationScripts.hermes-home-perms =
@@ -564,8 +568,12 @@ in
   # one account linked into the datadir signal-cli infers it.  Link the device once (the phone:
   # Settings -> Linked Devices -> Link New Device, or paste the URI):
   #   sudo -u hermes signal-cli --data-dir /var/lib/signal-cli link -n "HermesAgent"
-  # Until it is linked the daemon exits ("no accounts registered") and systemd retries -- harmless,
-  # and deliberately NOT in deploy-ai.healthUnits, so an unlinked device cannot fail a deploy.
+  # Until it is linked the daemon exits ("no accounts registered") and systemd retries.  Note the
+  # retries do NOT make the switch harmless: switch-to-configuration reports ANY failed unit
+  # restart as exit 4 and deploy-ai records the switch as failed (that is how a removed long
+  # option -- `--datadir` no longer parses in signal-cli 0.14.x, which renamed it to `--data-dir` --
+  # sat broken for days and left the deploy record stale).  Keep the daemon healthy; healthUnits
+  # deliberately excludes it so an unlinked device cannot fail the post-switch probe.
   systemd.services.signal-cli = {
     description = "signal-cli HTTP daemon (Hermes' Signal platform bridge)";
     wantedBy = [ "multi-user.target" ];
