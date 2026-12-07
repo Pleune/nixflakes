@@ -33,10 +33,10 @@ let
   hermesSettingsHash = builtins.hashString "sha256" (builtins.toJSON config.services.hermes-agent.settings);
 
   # Hash of the gateway environment, also a restartTrigger.  `environment` / `environmentFiles`
-  # reach the gateway only through $HERMES_HOME/.env (never the unit file), so activation rewrites
-  # .env but systemd sees no unit change and leaves the gateway running with the old env --
-  # a platform token added this way registers only after a restart.  Triggering on the env
-  # contents closes that gap for every future env change.
+  # reach the gateway only through $HERMES_HOME/.env (never the unit file), so env changes that
+  # alter the attrset itself (new vars, new secret entries) restart the gateway.  It cannot cover
+  # SECRET CONTENT changes -- environmentFiles are fixed /run/agenix paths; see
+  # `hermes-env-restart` below, which restarts on the merged .env's actual bytes.
   hermesEnvironmentHash = builtins.hashString "sha256" (builtins.toJSON {
     environment = config.services.hermes-agent.environment;
     environmentFiles = config.services.hermes-agent.environmentFiles;
@@ -456,6 +456,33 @@ in
   system.activationScripts.hermes-home-perms =
     lib.stringAfter [ "hermes-agent-setup" ] ''
       chmod 2750 ${config.services.hermes-agent.stateDir}/.hermes
+    '';
+
+  # The restartTriggers above hash the env *config*, whose secret entries are fixed paths
+  # (/run/agenix/<name>.env) -- only their CONTENT changes, and only during activation (agenix
+  # decrypts after the switch already merged the old .env).  The unit file therefore never
+  # changes, systemd's restart check never fires, and the gateway keeps running with the env
+  # contents from process start.  Confirmed live Dec 6: the gateway started at 21:21 from an
+  # .env without DISCORD_BOT_TOKEN, a later switch rewrote .env WITH the token, and the unit
+  # was never restarted -- Discord stayed dead on a fully correct system.  Restart on actual
+  # .env content change instead: stamp the hash at every activation, restart the units only
+  # when the content moved and the units are already running (boot-time activation runs before
+  # they start, so a fresh start needs no restart).
+  system.activationScripts.hermes-env-restart =
+    lib.stringAfter [ "hermes-agent-setup" "agenix" ] ''
+      HERMES_ENV="${config.services.hermes-agent.stateDir}/.hermes/.env"
+      HERMES_ENV_STAMP="${config.services.hermes-agent.stateDir}/.hermes/.env.deployed-hash"
+      if [ -f "$HERMES_ENV" ]; then
+        HERMES_ENV_NEW=$(sha256sum "$HERMES_ENV" | cut -d' ' -f1)
+        HERMES_ENV_OLD=$(cat "$HERMES_ENV_STAMP" 2>/dev/null || echo "")
+        if [ "$HERMES_ENV_NEW" != "$HERMES_ENV_OLD" ]; then
+          printf '%s\n' "$HERMES_ENV_NEW" > "$HERMES_ENV_STAMP"
+          chown ${config.services.hermes-agent.user}:${config.services.hermes-agent.group} "$HERMES_ENV_STAMP" 2>/dev/null || true
+          for unit in hermes-agent hermes-backend; do
+            systemctl is-active --quiet "$unit" && systemctl restart "$unit" || true
+          done
+        fi
+      fi
     '';
 
   # The sandbox browser caches its Chromium probe on the ssh env object for the env's whole
