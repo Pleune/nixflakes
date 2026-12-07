@@ -478,8 +478,11 @@ in
         if [ "$HERMES_ENV_NEW" != "$HERMES_ENV_OLD" ]; then
           printf '%s\n' "$HERMES_ENV_NEW" > "$HERMES_ENV_STAMP"
           chown ${config.services.hermes-agent.user}:${config.services.hermes-agent.group} "$HERMES_ENV_STAMP" 2>/dev/null || true
+          # Activation scripts run with a PATH that lacks systemctl (confirmed live Dec 6:
+          # `activate: line 322: systemctl: command not found`, restart silently skipped) --
+          # use the store path explicitly.
           for unit in hermes-agent hermes-backend; do
-            systemctl is-active --quiet "$unit" && systemctl restart "$unit" || true
+            ${pkgs.systemd}/bin/systemctl is-active --quiet "$unit" && ${pkgs.systemd}/bin/systemctl restart "$unit" || true
           done
         fi
       fi
