@@ -48,6 +48,15 @@ class TestBootRoad(World):
             os.rmdir(self.tool.boot_conf)
         assert ("could not write the loader default" in message.getvalue())
 
+    def test_a_pin_clears_the_efi_variable_that_outranks_loader_conf(self):
+        # systemd-boot obeys LoaderEntryDefault over loader.conf, so pinning the file while a
+        # stale variable survives pins nothing -- the exact Dec 2026 rollback.
+        var = self.stale_efi_default("nixos-new.conf")
+        self.boot_installs = False
+        self.tool.confirm_boot()
+        assert ("default nixos-old.conf" in Path(self.tool.boot_conf).read_text())
+        assert (not var.exists())
+
     def test_the_rollback_switches_back_to_the_recorded_previous_generation(self):
         Path(self.tool.state, "rollback-previous").write_text(self.gen_old + "\n")
         assert (self.tool.rollback() is True)

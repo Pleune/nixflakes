@@ -46,6 +46,11 @@ EVAL_TIMEOUT = 600
 DEFAULT_MAX_JOBS = 2
 HEALTH_RETRIES = 24
 HEALTH_WAIT = 5
+# systemd-boot obeys this EFI variable *over* loader.conf's `default`, so a pin that only edits
+# loader.conf pins nothing while the variable holds a stale entry.  The variable lives in
+# efivarfs as `<NAME>-<systemd GUID>`, and deleting the file is exactly `bootctl unset-default`.
+LOADER_DEFAULT_NAME = "LoaderEntryDefault"
+SYSTEMD_EFI_GUID = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 GUARD_MINUTES = 60
 DEFAULT_SUBMIT_MAX_BYTES = 262144
 
@@ -254,6 +259,10 @@ class DeployAI:
         # nothing for anyone to remember to delete.
         self.boot_conf = get("DEPLOY_AI_BOOT_CONF", "/boot/loader/loader.conf")
         self.boot_entries = get("DEPLOY_AI_BOOT_ENTRIES", "/boot/loader/entries")
+        # The pin must clear the LoaderEntryDefault variable as well: it outranks loader.conf,
+        # and a stale one from any earlier bootctl-style pin silently overrides every deploy
+        # (Dec 2026: pinned deploys reported success while each reboot obeyed the variable).
+        self.efi_vars = get("DEPLOY_AI_EFI_VARS", "/sys/firmware/efi/efivars")
         self.system_profile = get("DEPLOY_AI_SYSTEM_PROFILE", "/nix/var/nix/profiles/system")
 
         # logind's schedule file is the authoritative record of a pending timed reboot: the
@@ -777,9 +786,53 @@ class DeployAI:
     # The rollback itself is systemd-boot's `default`: what the next boot runs.  A deploy pins it
     # to the running generation before the switch and moves it to the new generation only once
     # health passes, so a reboot anywhere between the two boots the old generation on its own.
-    # Nothing rewrites the pin at boot: a deploy that died, or a switch made outside the gate,
-    # leaves it where it was, and `--confirm-boot` is the repair.
+    # The LoaderEntryDefault EFI variable outranks that file, so a pin deletes it rather than
+    # letting a stale entry keep deciding the boot.  Nothing rewrites the pin at boot: a deploy
+    # that died, or a switch made outside the gate, leaves it where it was, and `--confirm-boot`
+    # is the repair.
+    def efi_default_files(self) -> list[str]:
+        try:
+            names = os.listdir(self.efi_vars)
+        except OSError:
+            return []
+        return [os.path.join(self.efi_vars, name) for name in names
+                if name.startswith(f"{LOADER_DEFAULT_NAME}-")]
+
+    def efi_default_entry(self) -> str:
+        """The entry named by the overriding variable.  efivarfs files are an 8-byte attributes
+        header followed by the UTF-16le value."""
+        for path in self.efi_default_files():
+            try:
+                with open(path, "rb") as handle:
+                    raw = handle.read()
+            except OSError:
+                continue
+            entry = raw[8:].decode("utf-16-le", "ignore").strip("\x00")
+            if entry:
+                return entry
+        return ""
+
+    def clear_efi_default(self) -> bool:
+        """Delete the variable so the loader.conf edit actually decides the next boot.  Writing
+        the entry into the variable instead would fork two sources of truth; deleting the
+        efivarfs file is what `bootctl unset-default` does, without its boot-via-systemd-boot
+        precondition.  No variable (a VM without efivars, or already cleared) is success."""
+        stale = False
+        for path in self.efi_default_files():
+            try:
+                os.unlink(path)
+            except OSError:
+                stale = True
+        if stale:
+            print("deploy-ai: warning: could not clear the loader-default EFI variable; "
+                  "a reboot may obey it instead of the pinned loader.conf", file=sys.stderr)
+        return not stale
+
     def boot_default_entry(self) -> str:
+        """What the next boot actually obeys: the variable wins when it names an entry."""
+        override = self.efi_default_entry()
+        if override:
+            return override
         try:
             with open(self.boot_conf, encoding="utf-8") as handle:
                 for line in handle:
@@ -861,6 +914,7 @@ class DeployAI:
             os.replace(tmp, self.boot_conf)
         except OSError:
             return False
+        self.clear_efi_default()
         return True
 
     def pin_boot(self, entry: str) -> bool:

@@ -52,6 +52,14 @@ class TestStatusRoad(World):
         Path(self.tool.boot_conf).write_text("default nixos-*\n")  # systemd-boot's glob default
         assert ("unpinned" in self.screen())
 
+    def test_the_boot_pin_row_reports_the_efi_variable_a_reboot_would_obey(self):
+        # loader.conf says the pin is the running generation, but the loader obeys the variable:
+        # status must show the trap, not the file.  (Written after the pin: set_loader_default
+        # clears the variable.)
+        self.tool.set_loader_default("nixos-old.conf")
+        self.stale_efi_default("nixos-new.conf")
+        assert ("pinned to nixos-new.conf" in self.screen())
+
     def test_an_unreachable_guest_is_reported_not_fatal(self):
         self.ssh_rc = 255
         assert ("unknown, ssh to the VM failed" in self.screen())

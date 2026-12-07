@@ -145,9 +145,11 @@ class TempBase:
             # to pin and read.  `nixos-old` is the entry that boots the running toplevel.
             "DEPLOY_AI_BOOT_CONF": os.path.join(root, "loader.conf"),
             "DEPLOY_AI_BOOT_ENTRIES": os.path.join(root, "entries"),
+            "DEPLOY_AI_EFI_VARS": os.path.join(root, "efivars"),
             "DEPLOY_AI_SYSTEM_PROFILE": os.path.join(root, "system-profile"),
         }
         Path(env["DEPLOY_AI_BOOT_CONF"]).write_text("timeout 5\ndefault nixos-*\n")
+        os.makedirs(env["DEPLOY_AI_EFI_VARS"])   # empty: no overriding variable by default
         entries = env["DEPLOY_AI_BOOT_ENTRIES"]
         os.makedirs(entries)
         for gen in ("old", "new"):
@@ -226,6 +228,14 @@ class World(TempBase):
     def saw(self, needle: str) -> bool:
         """Whether the machine was asked to run something containing `needle`."""
         return any(needle in call for call in self.calls)
+
+    def stale_efi_default(self, entry: str) -> Path:
+        """Fabricate a LoaderEntryDefault efivar naming `entry`: efivarfs files are an 8-byte
+        attributes header followed by the UTF-16le value, and the loader obeys them over
+        loader.conf."""
+        path = Path(self.tool.efi_vars, f"LoaderEntryDefault-{deploy_ai.SYSTEMD_EFI_GUID}")
+        path.write_bytes(b"\x07\x00\x00\x00\x00\x00\x00\x00" + entry.encode("utf-16-le"))
+        return path
 
     @property
     def profile_links(self) -> list[str]:
