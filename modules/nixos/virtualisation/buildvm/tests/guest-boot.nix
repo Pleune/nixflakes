@@ -30,7 +30,13 @@ in
     inputs' = inputs;
     self' = inputs.self;
     hostName = "buildvm";
-    packages = { };
+    # The real per-system packages attrset, exactly as flake.nix's production specialArgs gives
+    # it (`packages = ctx.config.packages`).  `{ }` here broke the check the moment
+    # platforms/buildvm.nix started referencing `packages.mitchpi` (3e7bcab) -- the guest's
+    # platform evaluates `packages.*` at eval time, so an empty stub fails the boot test before
+    # qemu even starts.  Hardcoding the system is fine: this check only exists for x86_64-linux,
+    # and the attrset is evaluated against the flake's own pkgs, independent of the tester's.
+    packages = inputs.self.packages.x86_64-linux;
     root = ../../../../../.;
   } // sysdef // inputs;
 
@@ -72,6 +78,18 @@ in
     # binary's dynamic loader (X11/PipeWire/libxkbcommon deps), so a missing package or a
     # broken link both fail here.
     guest.succeed("cua-driver --version")
+    # The Hermes CLI ships on the guest's PATH and the builder user's HERMES_HOME is seeded
+    # to talk to ai's api server.  The boot test has no server behind 10.0.2.2:8642, so this
+    # asserts the wiring and permissions, not the round-trip: `--help` proves the uv2nix python
+    # package actually imports, and .env being 0600 builder-owned is what keeps the bearer key
+    # out of world-readable hands.  The seed is a boot service (hermes-cli-seed), so wait for
+    # its effect rather than assuming ordering.
+    guest.wait_until_succeeds("test -f /home/builder/.hermes/config.yaml")
+    guest.succeed("hermes --help > /dev/null")
+    guest.succeed("grep -q 'provider: custom:hermes-server' /home/builder/.hermes/config.yaml")
+    guest.succeed("grep -q 'api: http://10.0.2.2:8642/v1' /home/builder/.hermes/config.yaml")
+    guest.succeed("grep -q '^HERMES_SERVER_API_KEY=.' /home/builder/.hermes/.env")
+    guest.succeed("test \"$(stat -c '%a %U' /home/builder/.hermes/.env)\" = '600 builder'")
     # /tmp survives reboots here, so boot must wipe it wholesale (boot.tmp.cleanOnBoot ->
     # `D! /tmp`).  A stale bot-desktop screen env (a published DISPLAY whose Xvnc died) would
     # otherwise make Hermes adopt the dead display and computer_use spawn its driver against

@@ -16,6 +16,39 @@ let
   # Must match the name the seed image creates in platforms/buildvm-bootstrap.nix: buildvm-install only
   # grafts the guest's ssh files once that user exists.
   userName = "builder";
+
+  # The bearer key of ai's Hermes api server.  Must match
+  # `services.hermes-agent.environment.API_SERVER_KEY` in platforms/ai.nix -- the same literal,
+  # spelled on both sides, like every other value that has to agree across host and guest.
+  apiServerKey = "hermes-lan-bootstrap";
+
+  # The CLI's config.yaml, seeded by the generation on every switch.  `custom:hermes-server` is
+  # the api_server platform of ai's gateway (platforms.api_server in platforms/ai.nix:
+  # /v1/chat/completions, /v1/models, /health on 10.0.2.2:8642 -- the qemu NAT host address,
+  # reachable from this guest and health-probed by the deploy gate).  With this entry active the
+  # CLI sends every turn to the ai-hosted server instead of needing a model or gateway units of
+  # its own; `discover_models` picks up the `hermes-agent` model id the server publishes, and
+  # `terminal.backend = local` keeps the CLI's shell tool inside this guest rather than ssh'ing
+  # back at itself the way ai's gateway config does.
+  hermesCliConfig = ''
+    model:
+      provider: custom:hermes-server
+      default: hermes-agent
+      context_length: 131072
+
+    providers:
+      hermes-server:
+        name: Hermes server (ai)
+        api: http://10.0.2.2:8642/v1
+        transport: chat_completions
+        key_env: HERMES_SERVER_API_KEY
+        default_model: hermes-agent
+        context_length: 131072
+        discover_models: true
+
+    terminal:
+      backend: local
+  '';
 in
 {
   options = {
@@ -188,6 +221,12 @@ in
       openssh.authorizedKeys.keys = lib.optionals (publicKey != "") [ publicKey ];
     };
 
+    # tmpfiles rules (pi's .pi/agent graft, and anything else) use `builder builder` ownership;
+    # without an explicit group the user's primary group is `users` and the group `builder`
+    # does not exist — systemd-tmpfiles then warns "Failed to resolve group 'builder'" and
+    # exits 65, which the guest-boot test's strict `systemd-tmpfiles --create` assertion catches.
+    users.groups.builder = {};
+
     services.openssh = {
       enable = true;
       settings = {
@@ -238,6 +277,15 @@ in
       # produces — jail wrapper, AGENTS.md rules, extensions, and skills included.
       packages.mitchpi
       (callPackage ../pkgs/pi-run { pi = packages.mitchpi; })
+
+      # The Hermes CLI itself.  Whoever shells into this guest -- the agent's ssh backend, or
+      # mitch from a terminal -- gets a first-class client of the ai-hosted Hermes server: the
+      # builder user's HERMES_HOME is seeded below with a provider pointed at ai's api server,
+      # so a plain `hermes` chat works from first boot.  It comes from this flake's
+      # `packages.hermes-agent` rather than `services.hermes-agent`: that module runs
+      # gateway/backend *units*, and the guest is a client of ai's server, not a second host of
+      # it.
+      packages.hermes-agent
     ] ++ optionals config.nixflakes.buildvm.desktop (with pkgs; [
       tigervnc # Xvnc
       xfwm4
@@ -337,6 +385,10 @@ in
       # pi's declared provider catalog (environment.etc above) grafted into the builder
       # user's pi state dir, which mitchpi's jail bind-mounts; L+ replaces any hand-written
       # file so the declaration wins on every boot.
+      # Explicit parent: tmpfiles' mkdir_p creates intermediate dirs root-owned, and a root-owned
+      # ~/.pi under the builder-owned home then trips "unsafe path transition" (exit 73) on every
+      # later `systemd-tmpfiles --create`, which the guest-boot test asserts strictly.
+      "d /home/builder/.pi 0755 builder builder -"
       "d /home/builder/.pi/agent 0755 builder builder -"
       "L+ /home/builder/.pi/agent/models.json - - - - /etc/pi/models.json"
     ] ++ lib.optionals config.nixflakes.buildvm.desktop [
@@ -413,6 +465,51 @@ in
         Restart = "always";
       };
     };
+
+    # Seed the builder user's HERMES_HOME so `hermes` on this guest is a client of ai's server
+    # from first boot.  This is a systemd oneshot, NOT an activation script: boot activation now
+    # runs inside initrd-nixos-activation (stage-1 chroot), and referencing `${userName}:builder`
+    # there is doubly wrong — stage-1 systemd can't be talked to, and the `builder` GROUP does
+    # not exist on NixOS at all (users.users.builder's primary group is `users`; proven by
+    # users-groups.json and three boot-test failures with "invalid group 'builder'").
+    # So: run as a service, own files by USER only (`chown builder`, group falls to `users`),
+    # and wait briefly for NSS rather than trusting unit ordering (id/getent race is cheap).
+    # config.yaml is rewritten on every boot: the provider wiring is a machine fact, not per-user
+    # taste, and a stale local edit must not outlive a reboot (`hermes model` switches still
+    # persist until the next boot).  .env holds the bearer key and is only created when missing,
+    # so hand-added keys survive.  Both files end up 0600 builder-owned; the key literal sits in
+    # the unit file exactly as ai's gateway unit carries API_SERVER_KEY.
+    systemd.services.hermes-cli-seed = {
+      description = "Seed ${userName}'s Hermes CLI config pointed at the ai Hermes server";
+      after = [ "systemd-tmpfiles-setup.service" ];
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          id -u ${userName} >/dev/null 2>&1 && break
+          sleep 1
+        done
+        install -d -m 700 -o ${userName} /home/${userName}/.hermes
+        printf '%s' ${lib.escapeShellArg hermesCliConfig} > /home/${userName}/.hermes/config.yaml
+        chown ${userName} /home/${userName}/.hermes/config.yaml
+        chmod 0600 /home/${userName}/.hermes/config.yaml
+        if [ ! -e /home/${userName}/.hermes/.env ]; then
+          printf 'HERMES_SERVER_API_KEY=%s\n' ${lib.escapeShellArg apiServerKey} > /home/${userName}/.hermes/.env
+          chown ${userName} /home/${userName}/.hermes/.env
+          chmod 0600 /home/${userName}/.hermes/.env
+        fi
+      '';
+    };
+
+    # Also kick the seed on `nixos-rebuild switch` (how deploy-ai applies changes) so a redeploy
+    # seeds without waiting for a reboot.  The activation script also runs inside the stage-1
+    # initrd chroot at boot, where systemctl talks to initrd's systemd (which has no such unit);
+    # the STAGE1 guard skips that pass and leaves boot seeding to the service above.
+    system.activationScripts.hermes-cli-trigger = ''
+      if [ -z "''${IN_NIXOS_SYSTEMD_STAGE1:-}" ] && [ -e /run/systemd/system ]; then
+        systemctl start hermes-cli-seed.service || true
+      fi
+    '';
 
     system.stateVersion = "25.05";
   };
