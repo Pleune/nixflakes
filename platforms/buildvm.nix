@@ -386,13 +386,14 @@ in
     systemd.tmpfiles.rules = [
       # pi's declared provider catalog (environment.etc above) grafted into the builder
       # user's pi state dir, which mitchpi's jail bind-mounts; L+ replaces any hand-written
-      # file so the declaration wins on every boot.
+      # file so the declaration wins on every boot.  The group is `users` — NixOS puts
+      # `builder` in `users`, and a nonexistent group makes tmpfiles exit 65 at boot.
       # Explicit parent: tmpfiles' mkdir_p creates intermediate dirs root-owned, and a root-owned
       # ~/.pi under the builder-owned home then trips "unsafe path transition" (exit 73) on every
       # later `systemd-tmpfiles --create`, which the guest-boot test asserts strictly.
-      "d /home/builder/.pi 0755 builder builder -"
-      "d /home/builder/.pi/agent 0755 builder builder -"
-      "L+ /home/builder/.pi/agent/models.json - - - - /etc/pi/models.json"
+      "d /home/${userName}/.pi 0755 ${userName} users -"
+      "d /home/${userName}/.pi/agent 0755 ${userName} users -"
+      "L+ /home/${userName}/.pi/agent/models.json - - - - /etc/pi/models.json"
     ] ++ lib.optionals config.nixflakes.buildvm.desktop [
       "d /opt/playwright/chromium-1/chrome-linux64 0755 root root -"
       # L+ forces the symlink: plain L leaves a previously-created target (stock
