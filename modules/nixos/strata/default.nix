@@ -485,7 +485,7 @@ in
           ++ (optional (cfg.hfTokenFile != null) "hf-token:${cfg.hfTokenFile}");
         ExecStart =
           if cfg.mockEngine then
-            ''"${cfg.package}/bin/strata-serve --engine mock --port ${toString cfg.port} --host ${escapeShellArg cfg.host}"''
+            "${cfg.package}/bin/strata-serve --engine mock --port ${toString cfg.port} --host ${escapeShellArg cfg.host}"
           else
             # The host, engine path and model settings come from the config.json prefetch wrote.
             "${cfg.package}/bin/strata-serve --engine strata --config %S/strata/config.json --port ${toString cfg.port}";
