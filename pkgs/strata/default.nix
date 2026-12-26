@@ -9,14 +9,16 @@
   fetchFromGitHub,
   stdenvNoCC,
   makeWrapper,
-  python312,
+  python313,
   engine,
   vision ? null,
 }:
 let
   pins = import ./src.nix { inherit fetchFromGitHub; };
 
-  py = python312.withPackages (
+  # python313: sphinx (pulled in transitively via jinja2's propagated sphinxHook) dropped
+  # python3.12 support in nixpkgs 2026-12 — the env no longer evaluates on 3.12.
+  py = python313.withPackages (
     ps: with ps; [
       numpy
       jinja2
