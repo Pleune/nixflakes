@@ -107,7 +107,9 @@ in
     specialArgs = specialArgsFor "paperless";
     fixtures = tlsCerts { "paperless-admin-pass" = "acceptance-test-password"; };
     checks = {
-      units = [ "nginx.service" "paperless.service" ];
+      # Per-component units from the paperless module; first boot runs
+      # django migrations in paperless-web's ExecStartPre.
+      units = [ "nginx.service" "paperless-web.service" "paperless-consumer.service" ];
       urls = [
         {
           id = "web";
@@ -126,9 +128,9 @@ in
     name = "matrix";
     platform = "matrix";
     specialArgs = specialArgsFor "matrix";
-    fixtures = tlsCerts { "matrix_registration.env" = "REGISTRATION_TOKEN=acceptance-test-token"; };
+    fixtures = tlsCerts { "matrix_registration.env" = "global__registration__token=acceptance-test-token"; };
     checks = {
-      units = [ "nginx.service" "matrix-tuwunel.service" ];
+      units = [ "nginx.service" "tuwunel.service" ];
       urls = [
         {
           # Well-known client config is static JSON — proves nginx answers and

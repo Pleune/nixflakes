@@ -55,8 +55,19 @@ testers.runNixOSTest {
     let
       svc = builtins.replaceStrings [ ".service" ] [ "" ] (builtins.head checks.units);
       firstUrl = builtins.head checks.urls;
+      unitDiag = u: ''
+        "journalctl -b -u ${u} --no-pager -p warning 2>/dev/null | tail -15 "
+        + "| awk '{print \\\"UNIT-DIAG ${u} \\\" $0 > \\\"/dev/kmsg\\\"; fflush(); system(\\\"sleep 0.55\\\")}' || true"
+      '';
       unitChecks = builtins.map (u: ''
-        test.wait_for_unit("${u}")
+        # wait_for_unit fails instantly on 'inactive, no pending jobs'; poll
+        # is-active instead so slow first-boot activation (django migrations,
+        # DB seeding) still passes, and dump the unit journal on timeout.
+        try:
+            test.wait_until_succeeds("systemctl is-active --quiet ${u}", timeout=300)
+        except Exception:
+            test.succeed(${unitDiag u})
+            raise
       '') checks.units;
       # Driver commands capture guest stdout (dropped from the log), so dumps go
       # to /dev/kmsg: they appear as `test # [...]` serial lines. The 0.55s sleeps
