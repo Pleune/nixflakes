@@ -192,6 +192,9 @@ in
           path = "/";
           accept = "^(200|302)";
           string = "mmich";
+          # First boot runs Postgres init + the full immich migration set before
+          # the node server binds; nginx proxies 502 until then.
+          timeout = 300;
         }
       ];
       hosts = { inherit lan; };

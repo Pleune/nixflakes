@@ -117,12 +117,14 @@ testers.runNixOSTest {
       '') checks.urls;
       urlChecks = builtins.map (c: ''
         # This test-driver has no wait_until_open; poll the endpoint itself instead.
+        # First-boot setup (DB migrations) can hold the backend down past the default
+        # window; checks may raise it via `timeout`.
         try:
             test.wait_until_succeeds(
               "${pkgs.curl}/bin/curl -sSLk -o /tmp/resp-${c.id}.txt -w '%{http_code}' "
               + "--max-redirs 5 --connect-timeout 15 --resolve ${c.host}:${toString c.port}:127.0.0.1 "
               + "${c.scheme}://${c.host}:${toString c.port}${c.path} | grep -E '${c.accept}'",
-              timeout=120,
+              timeout=${toString (c.timeout or 120)},
             )
         except Exception:
             test.succeed(${diagCmd})
