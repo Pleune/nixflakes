@@ -182,7 +182,9 @@ in
     checks = {
       units = [ "nginx.service" "immich-server.service" ];
       # The platform expects an EnvironmentFile the module does not create.
-      files = { "/var/lib/immich/env" = "IMMICH_ENV=acceptance\n"; };
+      # Immich validates IMMICH_ENV strictly (development|testing|production);
+      # it is set here at all only because the env file must exist (secretsFile).
+      files = { "/var/lib/immich/env" = "IMMICH_ENV=production\n"; };
       urls = [
         {
           id = "web";
