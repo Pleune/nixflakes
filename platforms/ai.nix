@@ -294,12 +294,25 @@ in
       config.age.secrets."discord.env".path
     ];
 
+    # billion-context ships its Hermes plugin as a loadable directory (plugin.yaml +
+    # __init__.py + bili.json sidecar pointing at the store node + proxy dist); the module
+    # symlinks it into `$HERMES_HOME/plugins/nix-managed-<name>` at activation.  Enablement
+    # is `settings.plugins.enabled` below.
+    extraPlugins = [ pkgs.billion-context.hermesPlugin ];
+
     settings = {
       # The model is Strata on this very box (nixflakes.services.strata above), reached through
       # its LAN name: Strata answers only to host names it knows, and
       # ai.home.pleunetowne.com resolves locally here, so the traffic never leaves the machine.
+      #
+      # The URL rides billion-context's resident proxy (`billion-context.service` below) via
+      # bili's `/bili/<absolute-url>` rewrite: every chat request is compressed on the way to
+      # Strata and the plugin's native `compress`/`decompress`/`acp_status` tools attach to the
+      # same daemon.  The prefix route — not the plugin's `HTTPS_PROXY` MITM lane — is used
+      # because Strata here is plain HTTP: the MITM lane only re-routes https origins.  bili
+      # rebuilds `Host:` from the embedded target, so Strata's hostname vhost still matches.
       providers.strata = {
-        api = "http://ai.home.pleunetowne.com:8080/v1";
+        api = "http://127.0.0.1:8791/bili/http://ai.home.pleunetowne.com:8080/v1";
         transport = "chat_completions";
         default_model = "qwen3.8-flash-next-gyro-gyro-m"; # the id strata-prefetch writes into config.json
         context_length = 131072; # what ai serves; Hermes refuses to start below 64000
@@ -399,6 +412,11 @@ in
       # so the text the agent reads is the text the tool was installed with and a switch updates both
       # together.  `/var/lib/hermes/.hermes/skills` stays the place for skills the agent writes itself.
       skills.external_dirs = [ "/etc/hermes-skills" ];
+
+      # Plugin enablement gate (`plugins.enabled` in config.yaml).  `wake-on-lan` must stay
+      # listed: `settings` deep-merge REPLACES list values, so declaring only `billion-context`
+      # here would silently drop the wake-on-lan plugin that is enabled on disk today.
+      plugins.enabled = [ "wake-on-lan" "billion-context" ];
 
       # Disk and power commands stay the operator's: every wipe, partition and reset step in
       # docs/buildvm-ai-setup.md and `nixos-rebuild` runs out of band.  These fnmatch globs are
@@ -502,6 +520,31 @@ in
   # rebuilds the guest) restarts the gateway with it, so a stale probe can never outlive the guest.
   systemd.services.hermes-agent.unitConfig.PartOf = "buildvm.service";
   systemd.services.hermes-backend.unitConfig.PartOf = "buildvm.service";
+
+  # billion-context's resident proxy (bili's "user-zone daemon").  Port 8791, not bili's
+  # default 8787: 8787 is the Hermes WebUI's own port on this box (see the WebUI section),
+  # and the daemon would EADDRINUSE-restart-loop — which took the health gate down on the
+  # first deploy.  Both consumers attach to it: the `/bili/…` provider rewrite above sends
+  # model traffic through it, and the Hermes plugin discovers it via
+  # `$HOME/.local/state/billion-context/instances`.  Running it as `hermes` means HOME is
+  # `stateDir`, so the plugin and the daemon share the same session ledger by design.
+  # Restart=always: if the proxy dies mid-session the plugin's
+  # watchdog respawn/retry rides this unit coming back; `before` only orders FIRST start — the
+  # plugin re-attaches on restart without a gateway restart, and a transient refusal during the
+  # gap is covered by Hermes' own request retries.  Deliberately NOT in `healthUnits`: bili
+  # stands down silently by design, and its absence must not gate a deploy.
+  systemd.services.billion-context = {
+    description = "billion-context compression proxy (user-zone daemon, loopback :8791)";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "hermes-agent.service" ];
+    serviceConfig = {
+      User = config.services.hermes-agent.user;
+      Group = config.services.hermes-agent.group;
+      ExecStart = "${pkgs.nodejs}/bin/node ${pkgs.billion-context.packageDir}/dist/index.js start --port 8791";
+      Restart = "always";
+      RestartSec = 5;
+    };
+  };
 
   # Hermes WebUI (github:nesquena/hermes-webui — not in nixpkgs, but it ships its own package and
   # NixOS module, so this is the clean path).  This replaces the hashboard that container mode
