@@ -12,14 +12,17 @@
 # init killed, guest panics).  Force the three library dirs into the initrd store so the RUNPATHs
 # resolve.  Remove this once upstream includes kmod's runtime deps in stage-1.
 { pkgs, ... }:
+let
+  # This era of nixpkgs puts binaries and libraries in separate outputs and the
+  # default output is often `bin` (zstd 1.6, xz 5.8), so `${pkg}/lib` dangles
+  # and make-initrd-ng dies ("failed to get symlink metadata").  Pick whichever
+  # output actually carries the shared libraries.
+  libDir = p: "${p.lib or p.out or p}/lib";
+in
 {
   boot.initrd.systemd.storePaths = [
-    "${pkgs.zlib}/lib"
-    # zstd 1.6 ships no `lib` output (outputs = bin/dev/out/doc/man; default =
-    # bin), so `${pkgs.zstd}/lib` is a dangling path and make-initrd-ng dies on
-    # it ("failed to get symlink metadata").  libzstd.so.1 lives in `out`; the
-    # fallback keeps this correct if a future zstd re-adds a lib output.
-    "${pkgs.zstd.out or pkgs.zstd}/lib"
-    "${pkgs.xz}/lib"
+    (libDir pkgs.zlib)
+    (libDir pkgs.zstd)
+    (libDir pkgs.xz)
   ];
 }

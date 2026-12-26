@@ -94,12 +94,14 @@ in
   # The installer VM also mounts the host's Nix store over virtiofs, so fuse/virtiofs modules load
   # from the xz-compressed closure; kmod 34.2 needs libz/libzstd/liblzma that stage-1 omits.
   # Same workaround as config/nixos/core/initrd-kmod-libs (this config imports nothing else).
-  # Note zstd's libraries live in its `out` output (no `lib` output; default output is bin).
-  boot.initrd.systemd.storePaths = [
-    "${pkgs.zlib}/lib"
-    "${pkgs.zstd.out or pkgs.zstd}/lib"
-    "${pkgs.xz}/lib"
-  ];
+  # zstd/xz put libraries in `out` (default output is bin), so pick the output that has lib.
+  boot.initrd.systemd.storePaths =
+    let libDir = p: "${p.lib or p.out or p}/lib";
+    in [
+      (libDir pkgs.zlib)
+      (libDir pkgs.zstd)
+      (libDir pkgs.xz)
+    ];
 
   # The ext4 label make-disk-image gives the root partition (the second one under GPT).  Keep it equal
   # to the diskImage label below so a switched system mounts the same root.
