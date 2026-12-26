@@ -25,4 +25,11 @@ in
     (libDir pkgs.zstd)
     (libDir pkgs.xz)
   ];
+
+  # storePaths alone is not enough: `insmod`'s RUNPATH points at kmod's own lib dir only,
+  # so ld.so cannot resolve libz/libzstd/liblzma even though the dirs exist under /nix/store
+  # inside the initrd.  Export the search path via the initrd systemd manager environment so
+  # udevd and its modprobe@ helpers inherit it.
+  boot.initrd.systemd.managerEnvironment.LD_LIBRARY_PATH =
+    pkgs.lib.concatStringsSep ":" (map libDir [ pkgs.zlib pkgs.zstd pkgs.xz ]);
 }

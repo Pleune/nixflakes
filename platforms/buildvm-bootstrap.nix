@@ -102,6 +102,10 @@ in
       (libDir pkgs.zstd)
       (libDir pkgs.xz)
     ];
+  # insmod's RUNPATH does not cover these dirs; make ld.so find them via the manager env.
+  boot.initrd.systemd.managerEnvironment.LD_LIBRARY_PATH =
+    let libDir = p: "${p.lib or p.out or p}/lib";
+    in pkgs.lib.concatStringsSep ":" (map libDir [ pkgs.zlib pkgs.zstd pkgs.xz ]);
 
   # The ext4 label make-disk-image gives the root partition (the second one under GPT).  Keep it equal
   # to the diskImage label below so a switched system mounts the same root.
