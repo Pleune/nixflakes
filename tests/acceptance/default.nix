@@ -35,6 +35,7 @@ in
     };
     checks = {
       units = [ "forgejo.service" ];
+      beforeUnits = [ "forgejo.service" ];
       urls = [
         {
           id = "home";

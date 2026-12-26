@@ -42,7 +42,7 @@ testers.runNixOSTest {
         ./vmize.nix
       ];
       nixflakes.acceptance.fixtures = fixtures;
-      nixflakes.acceptance.beforeUnits = checks.units;
+      nixflakes.acceptance.beforeUnits = checks.beforeUnits or checks.units;
       nixflakes.acceptance.hosts = checks.hosts or { };
       virtualisation.memorySize = checks.memory or 3072;
       # Jellyfin 12+ hard-fails startup unless /var/lib has 2 GiB free; the test
@@ -52,16 +52,51 @@ testers.runNixOSTest {
   testScript =
     { ... }:
     let
+      svc = builtins.replaceStrings [ ".service" ] [ "" ] (builtins.head checks.units);
+      firstUrl = builtins.head checks.urls;
       unitChecks = builtins.map (u: ''
         test.wait_for_unit("${u}")
       '') checks.units;
+      # Driver commands capture guest stdout (dropped from the log), so dumps go
+      # to /dev/kmsg: they appear as `test # [...]` serial lines. The 0.55s sleeps
+      # are because printk ratelimits message bursts.
+      diagCmd = ''
+        "{ ss -ltnp || true; "
+        + "ip addr || true; "
+        + "pid=$(systemctl show ${svc} -p ExecMainPID --value || true); "
+        + "ls -l /proc/$pid/ns/net /proc/1/ns/net || true; "
+        + "journalctl -b -u ${svc} --no-pager 2>/dev/null | grep -iE 'listen|bind|address already|port|wizard|setup|error' | tail -12 || true; "
+        + "code=$(${pkgs.curl}/bin/curl -sSk -m 10 -o /tmp/diagbody.txt -w '%{http_code}' ${firstUrl.scheme}://127.0.0.1:${toString firstUrl.port}${firstUrl.path} || echo connect-failed); "
+        + "echo LOOPBACK-CODE $code; head -c 300 /tmp/diagbody.txt || true; } 2>&1 "
+        + "| awk '{print \"DIAG \" $0 > \"/dev/kmsg\"; fflush(); system(\"sleep 0.55\")}' || true"
+      '';
+      listenerWaits = builtins.map (c: ''
+        # First wait for a TCP listener on the port (hex port in /proc/net/tcp),
+        # then poll the endpoint. On timeout, dump live socket state to the test
+        # log before re-raising so the failure is debuggable without a rerun.
+        try:
+            test.wait_until_succeeds(
+                # NOTE: indented-string literals keep backslashes verbatim, so the
+                # two here reach Python as a backslash escape and the shell gets \b.
+                "grep -qiE ':%04X\\b' /proc/net/tcp /proc/net/tcp6" % ${toString c.port},
+                timeout=300,
+            )
+        except Exception:
+            test.succeed(${diagCmd})
+            raise
+      '') checks.urls;
       urlChecks = builtins.map (c: ''
         # This test-driver has no wait_until_open; poll the endpoint itself instead.
-        test.wait_until_succeeds(
-          "${pkgs.curl}/bin/curl -sS -o /tmp/resp-${c.id}.txt -w '%{http_code}' "
-          + "--connect-timeout 15 --resolve ${c.host}:${toString c.port}:127.0.0.1 "
-          + "${c.scheme}://${c.host}:${toString c.port}${c.path} | grep -E '${c.accept}'",
-        )
+        try:
+            test.wait_until_succeeds(
+              "${pkgs.curl}/bin/curl -sSLk -o /tmp/resp-${c.id}.txt -w '%{http_code}' "
+              + "--max-redirs 5 --connect-timeout 15 --resolve ${c.host}:${toString c.port}:127.0.0.1 "
+              + "${c.scheme}://${c.host}:${toString c.port}${c.path} | grep -E '${c.accept}'",
+              timeout=120,
+            )
+        except Exception:
+            test.succeed(${diagCmd})
+            raise
       '') checks.urls;
       containsChecks = builtins.map (c: ''
         test.succeed("grep -q '${c.string}' /tmp/resp-${c.id}.txt")
@@ -71,9 +106,7 @@ testers.runNixOSTest {
       test.start()
       test.wait_for_unit("multi-user.target")
       ${builtins.concatStringsSep "\n" unitChecks}
-      # Diagnostic dumps so failed URL checks are debuggable from the test log.
-      test.execute("ss -ltnp | head -40 || true")
-      test.execute("ip4tables -S 2>/dev/null | head -40 || true")
+      ${builtins.concatStringsSep "\n" listenerWaits}
       ${builtins.concatStringsSep "\n" urlChecks}
       ${builtins.concatStringsSep "\n" containsChecks}
     '';
