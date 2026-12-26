@@ -12,6 +12,10 @@ testers.runNixOSTest {
   # pkgsReadOnly = false: production core/nix sets nixpkgs.config (allowUnfree etc.),
   # which the driver would otherwise force read-only from its prebuilt node pkgs.
   node.pkgsReadOnly = false;
+  # Pass the flake's package set (with our overlays + cudaSupport) instead of
+  # letting the driver instantiate a bare nixpkgs: acceptance tests must boot
+  # the *same* packages production deploys (e.g. the overlaid opencv).
+  node.pkgs = pkgs;
   node.specialArgs = specialArgs // {
     hostName = name;
     # Production reads secrets through inputs.private.secrets at eval time; hand
