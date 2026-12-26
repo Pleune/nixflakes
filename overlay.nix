@@ -7,6 +7,16 @@ let
   # that cache.nixos.org already serves.  Acceptance tests force cudaSupport
   # false on their node, so they get the untouched (substitutable) packages.
   withCuda = final.config.cudaSupport or false;
+  # Upstream nixpkgs breakage (lock 2026-12): the new python-metadata-check hook
+  # fails for cmake-format ("No package metadata found") because the wheel
+  # metadata name does not match pname. The check is informational only, so
+  # drop the hook for these two packages instead of waiting for an upstream fix.
+  dropMetadataCheck = pkg:
+    pkg.overrideAttrs (finalAttrs: {
+      nativeBuildInputs = builtins.filter
+        (d: ! (builtins.tryEval (d.name or "")).success || (d.name or "") != "python-metadata-check-hook.sh")
+        (finalAttrs.nativeBuildInputs or [ ]);
+    });
   # https://github.com/LibreOffice/core/blob/a383d7afa4e82bea728ecddf1bc44bbd9fd0eddb/sc/qa/unit/functions_array.cxx#L26
   # https://github.com/NixOS/nixpkgs/issues/398633
   libreofficeOverrides =
@@ -84,6 +94,13 @@ in
       }
     else
       prev.python314;
+  # Upstream nixpkgs breakage (lock 2026-12): the new python-metadata-check hook
+  # fails for cmake-format ("No package metadata found") because the wheel
+  # metadata name does not match pname. The check is informational only, so
+  # drop the hook for these two packages instead of waiting for an upstream fix.
+  # (Same hook also killed cmake-language-server indirectly via cmake-format.)
+  cmake-format = dropMetadataCheck prev.cmake-format;
+  cmake-language-server = dropMetadataCheck prev.cmake-language-server;
   agent-sandbox = final.callPackage ./pkgs/agent-sandbox { inherit jail-nix; };
   #pi-agent = final.callPackage ./pkgs/pi-agent { };
   azure-storage-explorer = final.callPackage ./pkgs/azure-storage-explorer { };
