@@ -94,15 +94,18 @@ testers.runNixOSTest {
       # decisive output last (per-unit error journal heads).
       diagCmd =
         let
-          unitErrs = builtins.map (u: ''
-            + "; echo ----ERRJOURNAL-${u}----"
-            + "; journalctl -b -u ${u} -p err --no-pager 2>/dev/null | head -8"
-          '') checks.units;
+          # Each entry generates one COMPLETE Python source line (no trailing
+          # newline): the shell command continues inside the same string literal.
+          unitLines = builtins.concatStringsSep "\n" (builtins.map (u:
+            "+ \"; echo ----ERRJOURNAL-${u}----; journalctl -b -u ${u} -p err --no-pager 2>/dev/null | head -8\""
+          ) checks.units);
         in
         ''
           "{ code=$(${pkgs.curl}/bin/curl -sSk -m 10 -o /tmp/diagbody.txt -w '%{http_code}' ${firstUrl.scheme}://127.0.0.1:${toString firstUrl.port}${firstUrl.path} || echo connect-failed); "
           + "echo LOOPBACK-CODE $code; head -c 200 /tmp/diagbody.txt || true; "
-          + "echo ----LISTEN----; ss -ltnp 2>/dev/null | head -6 || true ${builtins.concatStringsSep "" unitErrs}; } 2>&1 "
+          + "echo ----LISTEN----; ss -ltnp 2>/dev/null | head -6 || true"
+          ${unitLines}
+          + "; } 2>&1 "
           + "| awk '{print \"DIAG \" $0 > \"/dev/kmsg\"; fflush(); system(\"sleep 0.55\")}' || true"
         '';
       listenerWaits = builtins.map (c: ''
