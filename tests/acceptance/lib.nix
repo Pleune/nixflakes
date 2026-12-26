@@ -63,6 +63,12 @@ testers.runNixOSTest {
         "journalctl -b -u ${u} --no-pager -p warning 2>/dev/null | tail -15 "
         + "| awk '{print \"UNIT-DIAG ${u} \" $0 > \"/dev/kmsg\"; fflush(); system(\"sleep 0.55\")}' || true"
       '';
+      # A 200 whose body lacks the expected marker needs the actual bytes:
+      # dump the response head to kmsg before re-raising.
+      bodyDiag = c: ''
+        "{ head -c 400 /tmp/resp-${c.id}.txt; echo; } 2>&1 "
+        + "| awk '{print \"BODY-DIAG ${c.id} \" $0 > \"/dev/kmsg\"; fflush(); system(\"sleep 0.55\")}' || true"
+      '';
       unitChecks = builtins.map (u: ''
         # wait_for_unit fails instantly on 'inactive, no pending jobs'; poll
         # is-active instead so slow first-boot activation (django migrations,
@@ -115,7 +121,11 @@ testers.runNixOSTest {
             raise
       '') checks.urls;
       containsChecks = builtins.map (c: ''
-        test.succeed("grep -q '${c.string}' /tmp/resp-${c.id}.txt")
+        try:
+            test.succeed("grep -q '${c.string}' /tmp/resp-${c.id}.txt")
+        except Exception:
+            test.succeed(${bodyDiag c})
+            raise
       '') (builtins.filter (c: c ? string) checks.urls);
     in
     ''

@@ -12,34 +12,32 @@ let
         '';
       });
     });
-in
-{
-  # opencv_contrib's cudacodec module probes for the CUDA *driver* library
-  # (libcuda.so) through the legacy FindCUDA path, which finds nothing in a
-  # CUDA-13-era toolkit layout: build fails with CUDA_CUDA_LIBRARY=NOTFOUND.
-  # No platform here decodes video through NVVC, so drop the module entirely.
-  # python3Packages.opencv4 builds its own opencv from the same cmake attrs,
-  # so the disable has to be applied to that package set too (immich ML pulls
-  # the python one, not pkgs.opencv).
-  opencv = prev.opencv.overrideAttrs (old: {
+  cudacodecOff = old: {
     cmakeFlags =
       (old.cmakeFlags or [ ])
       ++ [
         "-DBUILD_opencv_cudacodec=OFF"
         "-DWITH_NVCUVID=OFF"
       ];
-  });
+  };
+in
+{
+  # opencv_contrib's cudacodec module probes for the CUDA *driver* library
+  # (libcuda.so) through the legacy FindCUDA path, which finds nothing in a
+  # CUDA-13-era toolkit layout: build fails with CUDA_CUDA_LIBRARY=NOTFOUND.
+  # No platform here decodes video through NVVC, so drop the module entirely.
+  # Each interpreter's package set instantiates its OWN opencv4, so the
+  # disable must reach every python set — immich ML resolves opencv4 through
+  # python314Packages (pytorchWithCuda pins 3.14), not python3Packages.
+  opencv = prev.opencv.overrideAttrs cudacodecOff;
   python3Packages = prev.python3Packages.override {
-    overrides = self: super: {
-      opencv4 = super.opencv4.overrideAttrs (old: {
-        cmakeFlags =
-          (old.cmakeFlags or [ ])
-          ++ [
-            "-DBUILD_opencv_cudacodec=OFF"
-            "-DWITH_NVCUVID=OFF"
-          ];
-      });
-    };
+    overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+  };
+  python313Packages = prev.python313Packages.override {
+    overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+  };
+  python314Packages = prev.python314Packages.override {
+    overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
   };
   agent-sandbox = final.callPackage ./pkgs/agent-sandbox { inherit jail-nix; };
   #pi-agent = final.callPackage ./pkgs/pi-agent { };
