@@ -54,11 +54,13 @@ in
 
     # agenix would decrypt production age files with production identities — impossible here.
     # Empty its activation scripts; the fixtures unit below writes the plaintext instead.
+    # A dummy (nonexistent) identity keeps agenix's "identityPaths must be set"
+    # assertion happy without ever being read — the activation scripts are inert.
     system.activationScripts.agenix = lib.mkForce "";
     system.activationScripts.agenixChown = lib.mkForce "";
     system.activationScripts.agenixInstall = lib.mkForce "";
     system.activationScripts.agenixNewGeneration = lib.mkForce "";
-    age.identityPaths = lib.mkForce [ ];
+    age.identityPaths = lib.mkForce [ "/run/acceptance-unused-age-identity" ];
 
     systemd.services.acceptance-fixtures = lib.mkIf (cfg.fixtures != { }) {
       wantedBy = [ "multi-user.target" ];
