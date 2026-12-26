@@ -91,6 +91,14 @@ in
   # Only what stage 1 needs to reach root; the ESP is mounted after switch root, where vfat can be
   # loaded from the store.
   boot.initrd.kernelModules = [ "virtio_pci" "virtio_blk" "ext4" ];
+  # The installer VM also mounts the host's Nix store over virtiofs, so fuse/virtiofs modules load
+  # from the xz-compressed closure; kmod 34.2 needs libz/libzstd/liblzma that stage-1 omits.
+  # Same workaround as config/nixos/core/initrd-kmod-libs (this config imports nothing else).
+  boot.initrd.systemd.storePaths = [
+    "${pkgs.zlib}/lib"
+    "${pkgs.zstd}/lib"
+    "${pkgs.xz}/lib"
+  ];
 
   # The ext4 label make-disk-image gives the root partition (the second one under GPT).  Keep it equal
   # to the diskImage label below so a switched system mounts the same root.

@@ -2,6 +2,7 @@
 {
   imports = [
     ./core/agenix
+    ./core/initrd-kmod-libs.nix
     ./core/lanzaboote
     ./core/nix
     ./core/printing
