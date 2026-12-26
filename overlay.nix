@@ -94,6 +94,29 @@ in
       }
     else
       prev.python314;
+  # nixpkgs 2026-12 regression: vmTools.runInLinuxVM (make-disk-image → buildvm's seed image,
+  # and every classic-VM test) boots with `initrd-utils`, which copies libzstd/liblzma into the
+  # initrd but not libz — while kmod 34.2 gained a hard NEEDED for libz.so.1.  Every `insmod`
+  # inside the VM initrd then dies ("cannot open shared object file: libz.so.1"), ext4/virtiofs
+  # never load, the Nix store mount fails and init panics.  (Static kmod can't be used: meson
+  # tries to link shared zstd/xz/zlib into the static tools and binutils rejects it.)
+  # Fix vmTools' stage-1 script to export LD_LIBRARY_PATH pointing at the zlib/xz/zstd lib dirs;
+  # the export string adds those dirs to the stage-1 closure, so makeInitrd packs them into the
+  # initrd and ld.so finds libz.so.1.  Remove with the upstream fix.
+  vmTools = prev.vmTools.override {
+    writeScript = name: text:
+      let
+        libDirs = prev.lib.concatMapStringsSep ":"
+          (p: "${p}/lib")
+          (map prev.lib.getLib [ prev.zlib prev.xz prev.zstd ]);
+        lines = prev.lib.splitString "\n" text;
+        patched = prev.lib.concatStringsSep "\n"
+          (prev.lib.singleton (builtins.head lines)
+            ++ prev.lib.singleton "export LD_LIBRARY_PATH=${libDirs}"
+            ++ prev.lib.tail lines);
+      in
+      prev.writeScript name (if name == "vm-run-stage1" then patched else text);
+  };
   # Upstream nixpkgs breakage (lock 2026-12): the new python-metadata-check hook
   # fails for cmake-format ("No package metadata found") because the wheel
   # metadata name does not match pname. The check is informational only, so
