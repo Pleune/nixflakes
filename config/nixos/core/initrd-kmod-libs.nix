@@ -15,7 +15,11 @@
 {
   boot.initrd.systemd.storePaths = [
     "${pkgs.zlib}/lib"
-    "${pkgs.zstd}/lib"
+    # zstd 1.6 ships no `lib` output (outputs = bin/dev/out/doc/man; default =
+    # bin), so `${pkgs.zstd}/lib` is a dangling path and make-initrd-ng dies on
+    # it ("failed to get symlink metadata").  libzstd.so.1 lives in `out`; the
+    # fallback keeps this correct if a future zstd re-adds a lib output.
+    "${pkgs.zstd.out or pkgs.zstd}/lib"
     "${pkgs.xz}/lib"
   ];
 }
