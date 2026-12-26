@@ -371,6 +371,13 @@
               // (import ./modules/nixos/deploy-ai/tests {
                 inherit pkgs inputs;
               })
+              // (builtins.mapAttrs (name: cfg: cfg.config.system.build.toplevel)
+                # Every platform system is a check: `nix flake check` builds all of them, which
+                # is both the fleet-wide test gate and what keeps buildvm's nix-serve cache warm.
+                # `-toplevel` suffix so these never collide with deployChecks' node names.
+                (builtins.mapAttrs (name: cfg: cfg)
+                  (builtins.listToAttrs (map (n: { name = n + "-toplevel"; value = self.nixosConfigurations."${n}"; })
+                    (builtins.attrNames self.nixosConfigurations)))))
               // {
                 # The build VM platform's own boot check, owned by the buildvm module.
                 buildvm-guest-boot = pkgs.testers.runNixOSTest (
