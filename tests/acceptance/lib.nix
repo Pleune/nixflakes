@@ -57,7 +57,7 @@ testers.runNixOSTest {
       firstUrl = builtins.head checks.urls;
       unitDiag = u: ''
         "journalctl -b -u ${u} --no-pager -p warning 2>/dev/null | tail -15 "
-        + "| awk '{print \\\"UNIT-DIAG ${u} \\\" $0 > \\\"/dev/kmsg\\\"; fflush(); system(\\\"sleep 0.55\\\")}' || true"
+        + "| awk '{print \"UNIT-DIAG ${u} \" $0 > \"/dev/kmsg\"; fflush(); system(\"sleep 0.55\")}' || true"
       '';
       unitChecks = builtins.map (u: ''
         # wait_for_unit fails instantly on 'inactive, no pending jobs'; poll

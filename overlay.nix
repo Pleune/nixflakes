@@ -14,6 +14,18 @@ let
     });
 in
 {
+  # opencv_contrib's cudacodec module probes for the CUDA *driver* library
+  # (libcuda.so) through the legacy FindCUDA path, which finds nothing in a
+  # CUDA-13-era toolkit layout: build fails with CUDA_CUDA_LIBRARY=NOTFOUND.
+  # No platform here decodes video through NVVC, so drop the module entirely.
+  opencv = prev.opencv.overrideAttrs (old: {
+    cmakeFlags =
+      (old.cmakeFlags or [ ])
+      ++ [
+        "-DBUILD_opencv_cudacodec=OFF"
+        "-DWITH_NVCUVID=OFF"
+      ];
+  });
   agent-sandbox = final.callPackage ./pkgs/agent-sandbox { inherit jail-nix; };
   #pi-agent = final.callPackage ./pkgs/pi-agent { };
   azure-storage-explorer = final.callPackage ./pkgs/azure-storage-explorer { };

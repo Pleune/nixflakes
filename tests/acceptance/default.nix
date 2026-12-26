@@ -128,7 +128,7 @@ in
     name = "matrix";
     platform = "matrix";
     specialArgs = specialArgsFor "matrix";
-    fixtures = tlsCerts { "matrix_registration.env" = "global__registration__token=acceptance-test-token"; };
+    fixtures = tlsCerts { "matrix_registration.env" = "TUWUNEL_GLOBAL__REGISTRATION__TOKEN=acceptance-test-token"; };
     checks = {
       units = [ "nginx.service" "tuwunel.service" ];
       urls = [
