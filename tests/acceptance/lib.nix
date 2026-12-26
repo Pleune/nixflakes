@@ -42,6 +42,7 @@ testers.runNixOSTest {
         ./vmize.nix
       ];
       nixflakes.acceptance.fixtures = fixtures;
+      nixflakes.acceptance.files = checks.files or { };
       nixflakes.acceptance.beforeUnits = checks.beforeUnits or checks.units;
       nixflakes.acceptance.hosts = checks.hosts or { };
       virtualisation.memorySize = checks.memory or 3072;

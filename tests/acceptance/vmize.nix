@@ -16,6 +16,11 @@ in
       default = { };
       description = "Plaintext fixture per age secret name (the name used in age.secrets).";
     };
+    nixflakes.acceptance.files = mkOption {
+      type = types.attrsOf types.str;
+      default = { };
+      description = "Arbitrary plain files (absolute path -> content) written by the fixtures unit.";
+    };
     nixflakes.acceptance.beforeUnits = mkOption {
       type = with types; listOf str;
       default = [ ];
@@ -62,14 +67,14 @@ in
     system.activationScripts.agenixNewGeneration = lib.mkForce "";
     age.identityPaths = lib.mkForce [ "/run/acceptance-unused-age-identity" ];
 
-    systemd.services.acceptance-fixtures = lib.mkIf (cfg.fixtures != { }) {
+    systemd.services.acceptance-fixtures = lib.mkIf (cfg.fixtures != { } || cfg.files != { }) {
       wantedBy = [ "multi-user.target" ];
       before = cfg.beforeUnits;
       unitConfig.DefaultDependencies = false;
       serviceConfig.Type = "oneshot";
       script =
         let
-          entries = lib.mapAttrsToList (name: content:
+          entries = (lib.mapAttrsToList (name: content:
             let
               owner = secrets.${name}.owner or "root";
             in
@@ -79,7 +84,14 @@ in
               owner = owner;
               group = secrets.${name}.group or owner;
               mode = secrets.${name}.mode or "0400";
-            }) cfg.fixtures;
+            }) cfg.fixtures) ++ (lib.mapAttrsToList (path: content: {
+              inherit path content;
+              # World-readable on purpose: these stand-ins (e.g. immich's env file)
+              # are read by non-root service users; production secrets stay in fixtures.
+              owner = "root";
+              group = "root";
+              mode = "0644";
+            }) cfg.files);
           write = e: ''
             install -d -m 0755 $(dirname ${lib.escapeShellArg e.path})
             printf '%s\n' ${lib.escapeShellArg e.content} > ${lib.escapeShellArg e.path}

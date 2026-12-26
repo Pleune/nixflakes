@@ -8,6 +8,8 @@ let
       -days 365 -nodes -subj "/CN=acceptance.test"
     mkdir -p $out && cp key.pem cert.pem $out/
   '';
+  certKey = builtins.readFile "${cert}/key.pem";
+  certCrt = builtins.readFile "${cert}/cert.pem";
 
   # LAN + public names resolve to loopback so configs parse.
   lan = [
@@ -16,11 +18,16 @@ let
     "git.pleunetowne.com"
     "cloud.pleunetowne.com"
     "paperless.pleunetowne.com"
+    "notes.pleunetowne.com"
     "immich.home.pleunetowne.com"
     "matrix.pleunetowne.com"
     "home.pleunetowne.com"
     "nas.home"
   ];
+
+  # nginx-fronted platforms: TLS certs land as age-secret fixtures, and the
+  # public name is pinned to loopback by --resolve in the URL check.
+  tlsCerts = certs: { "ssl.key" = certKey; "ssl.crt" = certCrt; } // certs;
 in
 {
   git = mk {
@@ -28,14 +35,13 @@ in
     platform = "git";
     specialArgs = specialArgsFor "git";
     fixtures = {
-      "PT-Git.key" = builtins.readFile "${cert}/key.pem";
-      "PT-Git.crt" = builtins.readFile "${cert}/cert.pem";
+      "PT-Git.key" = certKey;
+      "PT-Git.crt" = certCrt;
       "smtpuser" = "test-smtp-user";
       "smtppasswd" = "test-smtp-password";
     };
     checks = {
       units = [ "forgejo.service" ];
-      beforeUnits = [ "forgejo.service" ];
       urls = [
         {
           id = "home";
@@ -70,6 +76,124 @@ in
         }
       ];
       hosts = { inherit lan; };
+    };
+  };
+
+  notes = mk {
+    name = "notes";
+    platform = "notes";
+    specialArgs = specialArgsFor "notes";
+    fixtures = tlsCerts { };
+    checks = {
+      units = [ "nginx.service" "trilium-server.service" ];
+      urls = [
+        {
+          id = "web";
+          host = "notes.pleunetowne.com";
+          port = 443;
+          scheme = "https";
+          path = "/";
+          accept = "^(200|302)";
+          string = "Trilium";
+        }
+      ];
+      hosts = { inherit lan; };
+    };
+  };
+
+  paperless = mk {
+    name = "paperless";
+    platform = "paperless";
+    specialArgs = specialArgsFor "paperless";
+    fixtures = tlsCerts { "paperless-admin-pass" = "acceptance-test-password"; };
+    checks = {
+      units = [ "nginx.service" "paperless.service" ];
+      urls = [
+        {
+          id = "web";
+          host = "paperless.pleunetowne.com";
+          port = 443;
+          scheme = "https";
+          path = "/";
+          accept = "^(200|302)";
+        }
+      ];
+      hosts = { inherit lan; };
+    };
+  };
+
+  matrix = mk {
+    name = "matrix";
+    platform = "matrix";
+    specialArgs = specialArgsFor "matrix";
+    fixtures = tlsCerts { "matrix_registration.env" = "REGISTRATION_TOKEN=acceptance-test-token"; };
+    checks = {
+      units = [ "nginx.service" "matrix-tuwunel.service" ];
+      urls = [
+        {
+          # Well-known client config is static JSON — proves nginx answers and
+          # the federation contract is intact without needing a live homeserver.
+          id = "wellknown";
+          host = "matrix.pleunetowne.com";
+          port = 443;
+          scheme = "https";
+          path = "/.well-known/matrix/client";
+          accept = "^200";
+          string = "m.homeserver";
+        }
+      ];
+      hosts = { inherit lan; };
+    };
+  };
+
+  nextcloud = mk {
+    name = "nextcloud";
+    platform = "nextcloud";
+    specialArgs = specialArgsFor "nextcloud";
+    fixtures = tlsCerts { "nextcloud-admin-pass" = "acceptance-test-password"; };
+    checks = {
+      units = [ "nginx.service" "phpfpm-nextcloud.service" ];
+      urls = [
+        {
+          id = "web";
+          host = "cloud.pleunetowne.com";
+          port = 443;
+          scheme = "https";
+          path = "/";
+          accept = "^(200|302)";
+          string = "Nextcloud";
+        }
+      ];
+      hosts = { inherit lan; };
+      memory = 4096;
+    };
+  };
+
+  immich = mk {
+    name = "immich";
+    platform = "immich";
+    specialArgs = specialArgsFor "immich";
+    fixtures = {
+      "PT-Immich.key" = certKey;
+      "PT-Immich.crt" = certCrt;
+    };
+    checks = {
+      units = [ "nginx.service" "immich-server.service" ];
+      # The platform expects an EnvironmentFile the module does not create.
+      files = { "/var/lib/immich/env" = "IMMICH_ENV=acceptance\n"; };
+      urls = [
+        {
+          id = "web";
+          host = "immich.home.pleunetowne.com";
+          port = 443;
+          scheme = "https";
+          path = "/";
+          accept = "^(200|302)";
+          string = "mmich";
+        }
+      ];
+      hosts = { inherit lan; };
+      memory = 4096;
     };
   };
 }
