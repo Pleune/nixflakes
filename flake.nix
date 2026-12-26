@@ -378,6 +378,14 @@
                 (builtins.mapAttrs (name: cfg: cfg)
                   (builtins.listToAttrs (map (n: { name = n + "-toplevel"; value = self.nixosConfigurations."${n}"; })
                     (builtins.attrNames self.nixosConfigurations)))))
+              // (import ./tests/acceptance {
+                # Service-level acceptance tests: boot each platform's real module tree
+                # as a qemu VM and assert its units are active and web endpoints answer.
+                inherit pkgs;
+                lib = pkgs.lib;
+                testers = pkgs.testers;
+                specialArgsFor = host: withSystem system (ctx: specialArgs ctx host);
+              })
               // {
                 # The build VM platform's own boot check, owned by the buildvm module.
                 buildvm-guest-boot = pkgs.testers.runNixOSTest (
