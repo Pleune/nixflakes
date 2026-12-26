@@ -12,9 +12,9 @@ testers.runNixOSTest {
   # pkgsReadOnly = false: production core/nix sets nixpkgs.config (allowUnfree etc.),
   # which the driver would otherwise force read-only from its prebuilt node pkgs.
   node.pkgsReadOnly = false;
-  # Pass the flake's package set (with our overlays + cudaSupport) instead of
-  # letting the driver instantiate a bare nixpkgs: acceptance tests must boot
-  # the *same* packages production deploys (e.g. the overlaid opencv).
+  # Pass the flake's package set (with our overlays) instead of letting the
+  # driver instantiate a bare nixpkgs, so nested modules see the same pkgs
+  # production's specialArgs carries.
   node.pkgs = pkgs;
   node.specialArgs = specialArgs // {
     hostName = name;
@@ -49,6 +49,14 @@ testers.runNixOSTest {
       nixflakes.acceptance.files = checks.files or { };
       nixflakes.acceptance.beforeUnits = checks.beforeUnits or checks.units;
       nixflakes.acceptance.hosts = checks.hosts or { };
+      # Acceptance tests prove services START; they never exercise GPU paths.
+      # GPU platforms (immich) legitimately set nixpkgs.config.cudaSupport =
+      # true so production gets CUDA torch/opencv; force it off for the test
+      # node instead: the CUDA toolkit/nvcc closure is a huge local build, the
+      # CUDA-enabled packages are not substitutable, and a service booting
+      # against the CPU build of the same versions proves exactly what this
+      # suite claims.  The GPU host itself still runs the CUDA closure.
+      nixpkgs.config.cudaSupport = lib.mkForce false;
       virtualisation.memorySize = checks.memory or 3072;
       # Jellyfin 12+ hard-fails startup unless /var/lib has 2 GiB free; the test
       # root fs needs headroom above the small qemu default. (MiB, per qemu-vm option.)

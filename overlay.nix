@@ -1,6 +1,12 @@
 { jail-nix }:
 final: prev:
 let
+  # CUDA support is opt-in per package set (nixpkgs.config.cudaSupport).  Only
+  # touch the opencv derivations when it is ON: the flags below change opencv's
+  # hash, and an unconditional override would rebuild even the stock CPU opencv
+  # that cache.nixos.org already serves.  Acceptance tests force cudaSupport
+  # false on their node, so they get the untouched (substitutable) packages.
+  withCuda = final.config.cudaSupport or false;
   # https://github.com/LibreOffice/core/blob/a383d7afa4e82bea728ecddf1bc44bbd9fd0eddb/sc/qa/unit/functions_array.cxx#L26
   # https://github.com/NixOS/nixpkgs/issues/398633
   libreofficeOverrides =
@@ -29,32 +35,55 @@ in
   # Each interpreter's package set instantiates its OWN opencv4, so the
   # disable must reach every python set — immich ML resolves opencv4 through
   # python314Packages (pytorchWithCuda pins 3.14), not python3Packages.
-  opencv = prev.opencv.overrideAttrs cudacodecOff;
-  python3Packages = prev.python3Packages.override {
-    overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
-  };
-  python313Packages = prev.python313Packages.override {
-    overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
-  };
-  python314Packages = prev.python314Packages.override {
-    overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
-  };
+  opencv =
+    if withCuda then prev.opencv.overrideAttrs cudacodecOff else prev.opencv;
+  python3Packages =
+    if withCuda then
+      prev.python3Packages.override {
+        overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+      }
+    else
+      prev.python3Packages;
+  python313Packages =
+    if withCuda then
+      prev.python313Packages.override {
+        overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+      }
+    else
+      prev.python313Packages;
+  python314Packages =
+    if withCuda then
+      prev.python314Packages.override {
+        overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+      }
+    else
+      prev.python314Packages;
   # Interpreter-level is the ONLY place that reaches packages built against
   # `python.override { ... }` fixed points: immich-ml is exactly that, and such
   # a re-derived fixed point starts from the interpreter's packageOverrides
   # argument, silently skipping every python314Packages-level overlay.
-  python3 = prev.python3.override {
-    packageOverrides =
-      self: super:
-      ((prev.python3.packageOverrides or (_: _: { })) self super)
-      // { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
-  };
-  python314 = prev.python314.override {
-    packageOverrides =
-      self: super:
-      ((prev.python314.packageOverrides or (_: _: { })) self super)
-      // { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
-  };
+  # With CUDA off there is nothing to fix, so hand back the untouched
+  # interpreter and keep its package set hash identical to cache.nixos.org.
+  python3 =
+    if withCuda then
+      prev.python3.override {
+        packageOverrides =
+          self: super:
+          ((prev.python3.packageOverrides or (_: _: { })) self super)
+          // { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+      }
+    else
+      prev.python3;
+  python314 =
+    if withCuda then
+      prev.python314.override {
+        packageOverrides =
+          self: super:
+          ((prev.python314.packageOverrides or (_: _: { })) self super)
+          // { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+      }
+    else
+      prev.python314;
   agent-sandbox = final.callPackage ./pkgs/agent-sandbox { inherit jail-nix; };
   #pi-agent = final.callPackage ./pkgs/pi-agent { };
   azure-storage-explorer = final.callPackage ./pkgs/azure-storage-explorer { };
