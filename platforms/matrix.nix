@@ -14,8 +14,12 @@ let
   # Client discovery, `GET /.well-known/matrix/client`: clients (and Element on load) read it to
   # learn the homeserver base URL.  Only `m.homeserver` is set; identity and turn stanzas would
   # join this same document once such services exist.
+  # NOTE: the well-known key is the literal string "m.homeserver" (with dot),
+  # not a nested path — an unquoted `m.homeserver.base_url =` attribute SPLITS
+  # into nested JSON {"m":{"homeserver":…}}, which is not what the spec (and
+  # every client) reads.  Quoting the key keeps it a single dotted name.
   clientWellKnown = json.generate "matrix-client-well-known.json" {
-    m.homeserver.base_url = "https://${hostname}";
+    "m.homeserver".base_url = "https://${hostname}";
   };
 
   # Federation delegation, `GET /.well-known/matrix/server`: remote servers resolve our server_name

@@ -39,6 +39,22 @@ in
   python314Packages = prev.python314Packages.override {
     overrides = self: super: { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
   };
+  # Interpreter-level is the ONLY place that reaches packages built against
+  # `python.override { ... }` fixed points: immich-ml is exactly that, and such
+  # a re-derived fixed point starts from the interpreter's packageOverrides
+  # argument, silently skipping every python314Packages-level overlay.
+  python3 = prev.python3.override {
+    packageOverrides =
+      self: super:
+      ((prev.python3.packageOverrides or (_: _: { })) self super)
+      // { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+  };
+  python314 = prev.python314.override {
+    packageOverrides =
+      self: super:
+      ((prev.python314.packageOverrides or (_: _: { })) self super)
+      // { opencv4 = super.opencv4.overrideAttrs cudacodecOff; };
+  };
   agent-sandbox = final.callPackage ./pkgs/agent-sandbox { inherit jail-nix; };
   #pi-agent = final.callPackage ./pkgs/pi-agent { };
   azure-storage-explorer = final.callPackage ./pkgs/azure-storage-explorer { };
