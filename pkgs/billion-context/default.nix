@@ -3,6 +3,7 @@
   stdenvNoCC,
   fetchFromGitHub,
   fetchurl,
+  nodejs,
 }:
 let
   version = "0.1.213";
@@ -59,6 +60,47 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     extensions = [
       "${finalAttrs.finalPackage}/lib/node_modules/billion-context/extensions/billion-context/index.ts"
     ];
+
+    # The Hermes plugin, packaged as a loadable plugin directory for
+    # `services.hermes-agent.extraPlugins`.  Hermes' plugin loader expects a directory holding
+    # `plugin.yaml` + `__init__.py`, and the loader spawns the proxy via node using a
+    # `bili.json` sidecar NEXT TO `__init__.py` (`proxyScript`/`nodePath` keys, see
+    # hermes-plugin/__init__.py `load_sidecar`).  The directory carries NO version suffix:
+    # the NixOS module names `nix-managed-*` plugin symlinks with `lib.getName`, and Hermes
+    # gates enablement on `plugins.enabled` matching the plugin dir name / manifest name.
+    hermesPlugin = stdenvNoCC.mkDerivation (finalPluginAttrs: {
+      # Name WITHOUT a version suffix: the NixOS module names the `nix-managed-*` plugin
+      # symlink with `lib.getName`, and Hermes gates enablement on `plugins.enabled`
+      # matching the plugin dir name / plugin.yaml `name` (= "billion-context").
+      name = "billion-context";
+      dontUnpack = true;
+
+      installPhase = ''
+        runHook preInstall
+
+        pluginSrc="${finalAttrs.finalPackage}/lib/node_modules/billion-context/hermes-plugin"
+        mkdir -p "$out"
+        cp "$pluginSrc/plugin.yaml" "$pluginSrc/__init__.py" "$out/"
+        chmod u+w "$out"/*
+
+        # Node >= 20 is the proxy's floor; the store node is pinned absolute so the gateway
+        # process (which never puts node on PATH) can spawn the proxy anyway.
+        cat > "$out/bili.json" <<EOF
+{
+  "proxyScript": "${finalAttrs.finalPackage}/lib/node_modules/billion-context/dist/index.js",
+  "nodePath": "${nodejs}/bin/node"
+}
+EOF
+
+        runHook postInstall
+      '';
+
+      meta = {
+        description = "billion-context Hermes plugin directory (extraPlugins-ready)";
+        license = lib.licenses.mit;
+        platforms = lib.platforms.unix;
+      };
+    });
   };
 
   meta = {
