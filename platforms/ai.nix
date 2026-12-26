@@ -381,6 +381,13 @@ in
       security.fake_ip_ranges = [ "64:ff9b::/96" ];
 
       compression.enabled = true;
+      # Keep the last 6 messages verbatim through compression (Hermes default is 20;
+      # `compression.protect_last_n`, read live per turn by the compressor).
+      compression.protect_last_n = 6;
+      # Raise the compressor's total host ceiling from the default 600s to 1200s: a long
+      # summary on the LAN model legitimately needs more than 10 minutes end to end.
+      # The idle window stays the default `context_timeout_seconds` (120s).
+      compression.context_total_ceiling_seconds = 1200;
 
       # The deploy skill, read from the same tree the tool ships in.  Hermes looks for
       # `<dir>/<name>/SKILL.md` in, in order: trusted project dir, `$HERMES_HOME/skills`,
