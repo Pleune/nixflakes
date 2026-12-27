@@ -75,6 +75,8 @@ in
     };
   };
 
+  imports = [ inputs.agenix.nixosModules.age ];
+
   config = {
     nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
 
@@ -510,6 +512,26 @@ in
         systemctl start hermes-cli-seed.service || true
       fi
     '';
+    # ── Nix binary cache for CI ────────────────────────────────────────────────────────
+    # This VM builds everything before CI does (nightly + manual runs execute here), so it
+    # publishes its store over nix-serve-ng and git-runner1 lists it as its FIRST substituter
+    # (platforms/git-runner1.nix).  A signed cache is required: unsigned substituters are
+    # refused for toplevel store paths by the NixOS deploy/rebuild paths.  The nar content is
+    # still verified against the store-path hash, so plain HTTP on the LAN is fine — the key
+    # only proves provenance.  Sign with buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
+    # (registered in flake.nix nixConfig).
+    age.identityPaths = [ "/home/builder/.ssh/id_ed25519" ];
+    age.secrets."buildvm-nix-serve.key" = {
+      file = "${inputs.private.secrets}/buildvm-nix-serve.key.age";
+      mode = "600";
+    };
+
+    services.nix-serve = {
+      enable = true;
+      package = pkgs.nix-serve-ng;
+      secretKeyFile = config.age.secrets."buildvm-nix-serve.key".path;
+      openFirewall = true;
+    };
 
     system.stateVersion = "25.05";
   };
