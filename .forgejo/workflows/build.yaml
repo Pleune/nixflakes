@@ -37,9 +37,13 @@ jobs:
           # store never fetched ("is not a valid store path"). Each attempt fixes
           # one frontier, so the loop needs several rounds; every such path is
           # served by one of the caches below (secrets-nested only by buildvm).
+          # --no-daemon is NOT cosmetic: nix 2.35 realizes derivation contexts
+          # (incl. fresh .drv files) at eval time, and the daemon gives the CLI
+          # no way to write those; direct mode (uid 0, rw /nix) writes them
+          # itself, which is how the clean-store repro converged.
           CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
           for attempt in 1 2 3 4 5 6 7 8; do
-            if out=$(nix flake check --accept-flake-config --no-build 2>&1); then
+            if out=$(nix --no-daemon flake check --accept-flake-config --no-build 2>&1); then
               printf '%s\n' "$out"; exit 0
             fi
             # Surface the error before anything else: with -e/pipefail a failing
