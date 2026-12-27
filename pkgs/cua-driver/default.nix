@@ -4,8 +4,11 @@
 #
 # Built from source at the pinned trycua/cua release tag.  The release tarball alternative was
 # rejected: it is a foreign glibc-dynamic binary needing patchelf interpreter/RPATH surgery.
-# `rev` is the tag commit of `cua-driver-rs-v0.28.2`; bump it together with Hermes' own pin
-# (hermes-agent `docker/sandbox-desktop.Dockerfile`, ARG CUA_DRIVER_VERSION).
+# `rev` is the tag commit of `cua-driver-rs-v0.80.1`.  Normally this bumps together with Hermes'
+# own pin (hermes-agent `docker/sandbox-desktop.Dockerfile`, ARG CUA_DRIVER_VERSION = 0.28.2),
+# but 0.28.2's vendored `libspa` 0.8.0 cannot compile against pipewire 1.6.12's headers
+# (spa_pod_builder went opaque: E0609 on `.data`/`.size`), so the guest driver jumped ahead to
+# the first tag whose libspa supports them (0.10.1, since v0.80.1).
 #
 # This derivation mirrors upstream's `nix/cua-driver/package.nix` at that tag rather than
 # importing it from the fetched source: importing a fetched path at eval time is Import From
@@ -32,13 +35,13 @@
 
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "cua-driver";
-  version = "0.28.2";
+  version = "0.80.1";
 
   src = fetchFromGitHub {
     owner = "trycua";
     repo = "cua";
-    rev = "fc188250b4ca8549b8e61f937fdb1fb560770e86"; # tag cua-driver-rs-v0.28.2
-    hash = "sha256-sSAHLhIPC8Hqc1u4xyIc0OfRYIcm8F5sK5Yqg7+Qi7k=";
+    rev = "555661a29bfeb732a967bea2265e2865ce74e9a4"; # tag cua-driver-rs-v0.80.1
+    hash = "sha256-7PEJeYKUy6kPQ27NOX6zZ9yR8FF3rJloXKde7BvW4Zk=";
   };
 
   # The crate workspace lives in the monorepo at libs/cua-driver/rust.
