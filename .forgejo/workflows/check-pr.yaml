@@ -25,8 +25,13 @@ jobs:
           # every such path from the buildvm cache (then cache.nixos.org).
           # The NIX_CONFIG overrides above need the host's trusted-users += uid:0
           # (ships via deploy-git-runner1); the NIX_REMOTE= fallback needs the rw /nix mount.
+          # Nested <hash>-<hash>-source paths are NOT poison: nix 2.35 realizes
+          # flake-input string contexts at eval time into paths a clean runner
+          # store never fetched ("is not a valid store path"). Each attempt fixes
+          # one frontier, so the loop needs several rounds; every such path is
+          # served by one of the caches below (secrets-nested only by buildvm).
           CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5 6 7 8; do
             if out=$(nix flake check --accept-flake-config --no-build 2>&1); then
               printf '%s\n' "$out"; exit 0
             fi
@@ -34,7 +39,7 @@ jobs:
             # bad= grep abort the script (and eat the error) when the failure
             # was not a poisoned path.
             printf '%s\n' "$out" >&2
-            bad=$(printf '%s\n' "$out" | grep "is not valid" \
+            bad=$(printf '%s\n' "$out" | grep -E "is not valid|is not a valid store path|cannot substitute path" \
                   | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u) || true
             fixed=0
             for p in $bad; do
