@@ -11,7 +11,7 @@ let
   # derivation and adds no IFD.  platforms/ai.nix spells the same value, and the lock file must point at
   # a revision that contains the file.
   firstLine = text: builtins.elemAt (builtins.match "([^\r\n]+)[\r\n]*" text) 0;
-  publicKey = firstLine (builtins.readFile "${inputs.private.secrets}/ai_buildvm_id_ed25519.pub");
+  publicKey = firstLine (builtins.readFile (builtins.unsafeDiscardStringContext "${inputs.private.secrets}/ai_buildvm_id_ed25519.pub"));
 
   # Must match the name the seed image creates in platforms/buildvm-bootstrap.nix: buildvm-install only
   # grafts the guest's ssh files once that user exists.
@@ -247,7 +247,10 @@ in
       Defaults !lecture
     '';
 
-    nixflakes.buildvm.diskImage = import "${inputs.nixpkgs}/nixos/lib/make-disk-image.nix" {
+    # Same context-realization trap as platforms/buildvm-bootstrap.nix's diskImage: drop the
+    # flake-input context so the import resolves the in-store file directly instead of demanding a
+    # nested `<hash>-<hash>-source` path.
+    nixflakes.buildvm.diskImage = import (builtins.unsafeDiscardStringContext "${inputs.nixpkgs}/nixos/lib/make-disk-image.nix") {
       inherit pkgs config lib;
       name = "buildvm-disk";
       label = "buildvm";

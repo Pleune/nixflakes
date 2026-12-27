@@ -27,7 +27,7 @@ let
   # The public half is read from the fetched secrets input at eval time -- no IFD, but the lock file
   # must name a revision containing the file.
   firstLine = text: builtins.elemAt (builtins.match "([^\r\n]+)[\r\n]*" text) 0;
-  guestPublicKey = firstLine (builtins.readFile "${private.secrets}/ai_buildvm_id_ed25519.pub");
+  guestPublicKey = firstLine (builtins.readFile (builtins.unsafeDiscardStringContext "${private.secrets}/ai_buildvm_id_ed25519.pub"));
 
   # Hash of the hermes `settings` attrset, used as a systemd restartTrigger below.
   hermesSettingsHash = builtins.hashString "sha256" (builtins.toJSON config.services.hermes-agent.settings);
