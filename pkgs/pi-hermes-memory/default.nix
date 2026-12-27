@@ -5,13 +5,13 @@
   applyPatches,
 }:
 let
-  version = "0.11.0";
+  version = "0.14.2";
 
   upstreamSrc = fetchFromGitHub {
     owner = "chandra447";
     repo = "pi-hermes-memory";
     rev = "v${version}";
-    hash = "sha256-QvKgPKnOwTZtQpSl8DCDk4gROiYRqHPfGi+/YdOWnNg=";
+    hash = "sha256-2vSoLcOu7zEttGk8N77FYQVUTUeeSdjEmKM7SkAxCsw=";
   };
 
   src =
@@ -28,7 +28,7 @@ buildNpmPackage {
   pname = "pi-hermes-memory";
   inherit version src;
 
-  npmDepsHash = "sha256-meG7aTYum/QZ5YuiKr9U09bQgKaoa3qV+8kKOB1Fwf8=";
+  npmDepsHash = "sha256-bgX40N6pVhMePZAx8wF+bA/vy3iBxtpodYyBJNVCARw=";
   npmDepsFetcherVersion = 2;
   dontNpmBuild = true;
   

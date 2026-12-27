@@ -3,13 +3,13 @@
   applyPatches,
 }:
 let
-  version = "2.15.0";
+  version = "2.16.0";
 
   upstreamSrc = fetchFromGitHub {
     owner = "juicesharp";
     repo = "rpiv-mono";
     rev = "v${version}";
-    hash = "sha256-L+c/p6yhTDznxszJ8kkAxxGEWfizf5rFbXmiIGClWKg=";
+    hash = "sha256-HZOZ+OJXu+Czzt7Fypns9MXp4Lbkn5ae3WpXGnLkyGY=";
   };
 
   src =
@@ -25,6 +25,6 @@ in
 {
   inherit version src;
 
-  npmDepsHash = "sha256-GkzroNmbhTMSs1hCX4QGNbFWlgvv/Q+RNv1F1S8cK4k=";
+  npmDepsHash = "sha256-T7nU9idyZdx23dGUbBjSkE+j6wKdV7xNznVeXneEeUY=";
   npmDepsFetcherVersion = 2;
 }

@@ -4,7 +4,7 @@
   fetchFromGitHub,
 }:
 let
-  version = "0.5.0";
+  version = "0.6.1";
 in
 stdenvNoCC.mkDerivation {
   pname = "pi-quotas";
@@ -14,7 +14,7 @@ stdenvNoCC.mkDerivation {
     owner = "latentminds-ai";
     repo = "pi-quotas";
     rev = "v${version}";
-    hash = "sha256-5Yc93eFWpSBx1V1Q0xT1sEcz07sAyfLsEVaJQInsxu8=";
+    hash = "sha256-JSxlB+6g+kiJcUhl5K17dfavrhr2cWg5kBwVlVh84GE=";
   };
 
   installPhase = ''

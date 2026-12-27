@@ -4,8 +4,8 @@
   fetchFromGitHub,
 }:
 let
-  version = "0.12.0";
-  rev = "46a3dd432d5b9c7493f69ecd464cc3beeef15178";
+  version = "0.14.0";
+  rev = "58f5392aef1467d5d7cef9520148de23e4cf55dc";
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "pi-token-speed";
@@ -15,7 +15,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     owner = "gsanhueza";
     repo = "pi-token-speed";
     inherit rev;
-    hash = "sha256-P6u5Og9SkEY6UQdx8IsV4xl4gBECUXHeofi6FxGDm/Q=";
+    hash = "sha256-lx6GbO0yyrfhfYnlDB3/Isu6ymlTdHnFSTMbva4+dLE=";
   };
 
   installPhase = ''

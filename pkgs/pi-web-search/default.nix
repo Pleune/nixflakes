@@ -4,8 +4,8 @@
   fetchFromGitHub,
 }:
 let
-  version = "1.7.0";
-  rev = "9442b123c9dc56fcc659cdd013c9e6da0374235e";
+  version = "2.0.0";
+  rev = "a891147a796dd593a1b44827fbda755f220df614";
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "pi-web-search";
@@ -15,7 +15,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     owner = "ttttmr";
     repo = "pi-web-search";
     inherit rev;
-    hash = "sha256-PWKlEF8bn89VIvSdXkSr6uBT2d8J45SWcmCCOJc0scU=";
+    hash = "sha256-h+PlT9RZG6BrAdwkQACiVavQf2KtKhv8sAnb2uGoOMg=";
   };
 
   dontBuild = true;

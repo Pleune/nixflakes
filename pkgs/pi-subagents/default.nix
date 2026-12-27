@@ -7,13 +7,13 @@
   nodejs,
 }:
 let
-  version = "0.88.0";
+  version = "0.91.0";
 
   src = fetchFromGitHub {
     owner = "nicobailon";
     repo = "pi-subagents";
-    rev = "c99503aed6d6b20d2397a1767f7d60730efe3963";
-    hash = "sha256-DPeu8UEl0Oq+m3YirA4vXOaDmyyIVMkxBzMXEWrmVHo=";
+    rev = "ada4dc147625ea31552940842c69357b9e1c5483";
+    hash = "sha256-OuqiWwfX6fuO5z1Bfimtv2mIvp8nAeCdeSPVGcCB+UE=";
   };
 
   # Upstream ships unbundled TypeScript source, so the runtime npm dependencies

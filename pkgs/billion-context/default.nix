@@ -6,8 +6,8 @@
   nodejs,
 }:
 let
-  version = "0.1.213";
-  npmSha512 = "27GMDHpqImsGev2Pw2JUyWImzJChggJVUqo6RNNeZ4CWFMnuKReQWFghOAZTBU05pmYho/2K0UZ7WWjQ+aBBWQ==";
+  version = "0.1.219";
+  npmSha512 = "Ax/9CVu3ktR2Iva+lmquFxu2XBHM1oQhAwRkG8c/au/fSRv13+VGo8vruOVnZB+Jzyk/EySP502XcE8PFm394Q==";
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "billion-context";
@@ -16,8 +16,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   src = fetchFromGitHub {
     owner = "ranxianglei";
     repo = "billion-context";
-    rev = "v${version}";
-    hash = "sha256-b21DZTKfYmoCVnqnRUN/n40ASpG5Gx42kZrbbG/g3ds=";
+    rev = "v0.1.219";
+    hash = "sha256-rLB1qaBn8bJYwHfomAv57op9C3pIDlICJUkcxceNLGA=";
   };
 
   npmTarball = fetchurl {

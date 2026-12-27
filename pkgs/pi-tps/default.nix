@@ -4,8 +4,8 @@
   fetchFromGitHub,
 }:
 let
-  version = "1.3.19";
-  rev = "4addc256d71e08c2e074bc2d92d45d42369d5e3c";
+  version = "1.3.21";
+  rev = "836892ee7fc205898139a8be2f450c9795644fea";
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "pi-tps";
@@ -15,7 +15,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     owner = "monotykamary";
     repo = "pi-tps";
     inherit rev;
-    hash = "sha256-a9+YO1VO73azu4bHKG7tRtmf7Sz1pG0uvwWpMwyEd1w=";
+    hash = "sha256-C2tsgtzG89eefn6JNHP//Y168HLQW4SpnOWOpzMqfWE=";
   };
 
   installPhase = ''

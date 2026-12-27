@@ -5,7 +5,7 @@
   fetchurl,
 }:
 let
-  version = "0.13.0";
+  version = "0.17.0";
 
   undiciVersion = "8.12.3";
   undiciSrc = fetchurl {
@@ -21,7 +21,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     owner = "Rahularya01";
     repo = "pi-antigravity";
     rev = "v${version}";
-    hash = "sha256-cde2GYdAZ6FvIWI0Zf1PI94tao1fwsic9fIegnRn8hU=";
+    hash = "sha256-tZ8v/6VFVvuwn4zVeIzxamJVQ+oLLYLur83YTO4RqZQ=";
   };
 
   installPhase = ''

@@ -4,7 +4,7 @@
   fetchFromGitHub,
 }:
 let
-  version = "0.6.1";
+  version = "0.6.2";
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "pi-session-recap";
@@ -15,7 +15,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     owner = "tmustier";
     repo = "pi-extensions";
     rev = "session-recap/v${version}";
-    hash = "sha256-h+DfNiHN9SFKDuRSryc1G8wVD4wH7799MGI6UWOWwXE=";
+    hash = "sha256-eECEhL2Wa7sban5bVoR6N5sYaobSv8a3rYaOiFa2YJk=";
   };
 
   dontBuild = true;

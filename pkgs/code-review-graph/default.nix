@@ -6,12 +6,9 @@
   writableTmpDirAsHomeHook,
 }:
 
-let
-  fastmcp = python3.pkgs.callPackage ./fastmcp.nix { };
-in
 python3.pkgs.buildPythonApplication rec {
   pname = "code-review-graph";
-  version = "2.3.8";
+  version = "2.4.0";
 
   pyproject = true;
 
@@ -19,7 +16,7 @@ python3.pkgs.buildPythonApplication rec {
     owner = "tirth8205";
     repo = "code-review-graph";
     rev = "v${version}";
-    hash = "sha256-NhssTYN0McUEpxAlb4bWDrdlCA6jFmXj9Cn9IxdkcUg=";
+    hash = "sha256-prDngvKn/a4V6iegxqiZMrC+OmO+ywM9yNE/mf8BKN4=";
   };
 
   build-system = with python3.pkgs; [ hatchling ];
@@ -30,6 +27,9 @@ python3.pkgs.buildPythonApplication rec {
     with python3.pkgs;
     [
       mcp
+      # Upstream requires fastmcp>=3.2.4,<5; nixpkgs' fastmcp (3.4.x) is the
+      # mcp-2.x-compatible release line, so use it instead of the vendored
+      # 3.2.4 pin (which hard-requires mcp<2 and broke with nixpkgs' mcp 2.3.0).
       fastmcp
       networkx
       watchdog

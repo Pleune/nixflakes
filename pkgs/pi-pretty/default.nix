@@ -4,19 +4,19 @@
   fetchFromGitHub,
 }:
 let
-  version = "0.10.0";
+  version = "0.10.5";
   src = fetchFromGitHub {
     owner = "heyhuynhgiabuu";
     repo = "pi-pretty";
     rev = "v${version}";
-    hash = "sha256-NJj1ECpYy9ZuXGZWPeZ+rzlqCIU76hFdRABXsOIOktg=";
+    hash = "sha256-c7/MwA0leZeEX98+xZ0VLbtRD5+xsBOARjWOQfDLt3g=";
   };
 in
 buildNpmPackage (finalAttrs: {
   pname = "pi-pretty";
   inherit version src;
 
-  npmDepsHash = "sha256-7lxZa9TSl3q16bkcliOiIwk1sZyXvDaSPmvGF3UYvpw=";
+  npmDepsHash = "sha256-LIoYwQOGKU2G1Dy7YqXxxYW5WTUDkcFPEtDx+jT3xtg=";
 
   # vitest needs devDependencies, which the install hook prunes afterwards.
   doCheck = true;

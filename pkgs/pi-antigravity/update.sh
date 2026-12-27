@@ -35,7 +35,9 @@ current_undici_hash() {
 
 upstream_undici_version() {
   local rev=$1
-  node - "$rev" <<'NODE'
+  # Upstream dropped the undici dependency at some point; keep our current pin
+  # rather than failing the bump (the vendored copy is then simply unused).
+  KEEP_UNDICI="$(current_undici_version)" node - "$rev" <<'NODE'
 const https = require('https');
 const rev = process.argv[2];
 const url = `https://raw.githubusercontent.com/Rahularya01/pi-antigravity/${rev}/package.json`;
@@ -51,7 +53,7 @@ https.get(url, { headers: { 'User-Agent': 'nixflakes-update-script' } }, res => 
 
     try {
       const pkg = JSON.parse(data);
-      const spec = pkg.dependencies?.undici;
+      const spec = pkg.dependencies?.undici ?? process.env.KEEP_UNDICI;
       if (typeof spec !== 'string') {
         throw new Error('undici dependency not found');
       }

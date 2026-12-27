@@ -4,7 +4,7 @@
   fetchFromGitHub,
 }:
 let
-  version = "0.2.5";
+  version = "0.2.6";
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "pi-ralph-wiggum";
@@ -17,7 +17,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     owner = "tmustier";
     repo = "pi-extensions";
     rev = "pi-ralph-wiggum/v${version}";
-    hash = "sha256-tVAS5gD9q3T0Qu0j/jGjErvfmb43+yB5BLY1TETZs6I=";
+    hash = "sha256-eECEhL2Wa7sban5bVoR6N5sYaobSv8a3rYaOiFa2YJk=";
   };
 
   dontBuild = true;

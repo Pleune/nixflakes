@@ -4,8 +4,8 @@
   fetchFromGitHub,
 }:
 let
-  version = "1.10.4";
-  rev = "971ddefb101ee99333f589b907d114a3fe275584";
+  version = "1.24.5";
+  rev = "69d18578cd3dfc00ee9986534d46dee1bde11b14";
 in
 buildNpmPackage (finalAttrs: {
   pname = "pi-antigravity-bridge";
@@ -15,7 +15,7 @@ buildNpmPackage (finalAttrs: {
     owner = "EstebanForge";
     repo = "pi-extensions";
     inherit rev;
-    hash = "sha256-onBVIKrF9ngU0JVvKyT6JHwyqynwk8z8XgSdl1S38dU=";
+    hash = "sha256-SBZEqTsaI9jB+LptGUuRrDG8x0EYuPV8HFI3GmNSNnE=";
   };
 
   # No local patches: upstream 1.10.0 dropped the standalone ACP server, its
@@ -42,7 +42,7 @@ buildNpmPackage (finalAttrs: {
   '';
 
   npmDepsFetcherVersion = 2;
-  npmDepsHash = "sha256-hCoHw0g02uwAeIDh9CQ7bBNNEnhTb5edwCDQNxYU+Qk=";
+  npmDepsHash = "sha256-ygor+bmlkHkQ9LH2SV1DdE4iPjCnQRoEcPptl6r4t3E=";
   npmFlags = [ "--legacy-peer-deps" ];
   npmRebuildFlags = [ "--ignore-scripts" ];
   dontNpmBuild = true;

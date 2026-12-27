@@ -1,6 +1,6 @@
 --- a/package-lock.json
 +++ b/package-lock.json
-@@ -1072,7 +1072,8 @@
+@@ -1073,7 +1073,8 @@
        },
        "engines": {
          "node": ">=22.19.0"
@@ -10,23 +10,13 @@
      },
      "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai": {
        "version": "0.80.2",
-@@ -1097,7 +1098,8 @@
+@@ -1098,7 +1099,8 @@
        },
        "engines": {
          "node": ">=22.19.0"
 -      }
 +      },
 +      "integrity": "sha512-5GNKfdrRJ4uZ5Zd9iudoXggi/BbUcKnD/xfRHtdR+7q4vWqPvfx8auFuaT+ewGBVI8K4wj87eigFQ/iCSuy9RQ=="
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-tui": {
-       "version": "0.80.2",
-@@ -1110,7 +1112,8 @@
-       },
-       "engines": {
-         "node": ">=22.19.0"
--      }
-+      },
-+      "integrity": "sha512-OvOAMIbXiC9OSse17YMiXIsI9AS5XM/ZV8N/k+UzdlRpPILDQYmLElevgGW92kkXR8qHBClIdzhCjuzlBGvphA=="
      },
      "node_modules/@earendil-works/pi-coding-agent/node_modules/@google/genai": {
        "version": "1.52.0",

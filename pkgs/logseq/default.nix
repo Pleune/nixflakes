@@ -25,16 +25,16 @@
   removeReferencesTo,
   xcbuild,
 
-  electron_42,
+  electron_43,
   libsecret,
 }:
 
 let
-  electron = electron_42;
+  electron = electron_43;
   pnpm = pnpm_10;
-  version = "2.0.2-alpha+nightly.20261019";
-  logseqRev = "539fcaa249938de3e6c79439b5c493d5f48c3c32";
-  sourceHash = "sha256-6/Mzxrw1XK1wHZonyM+7yNOGejoM8anBhnBGX/TAA6k=";
+  version = "2.0.4-alpha+nightly.20261224";
+  logseqRev = "637288608264a4dcbea33530b8094e57f721fcb7";
+  sourceHash = "sha256-o0jgQhH+aE7Ufq2ApFT4vKn9qAtSkFqs1waMfi04PuQ=";
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "logseq";
@@ -59,7 +59,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) src patches;
     inherit pnpm;
     fetcherVersion = 3;
-    hash = "sha256-xdEEk5N/G0wGHBYvFLe8N2EL66DYUpVpCSHkvvbsIuE=";
+    hash = "sha256-6V2jTXdDaEYUyktYlQGKh9swWhsAOFXoKDXTJcEOx8g=";
   };
 
   cliPnpmDeps = fetchPnpmDeps {
@@ -79,7 +79,7 @@ stdenv.mkDerivation (finalAttrs: {
     postPatch = "cd resources";
     pnpmInstallFlags = [ "--ignore-workspace" ];
     fetcherVersion = 3;
-    hash = "sha256-YDqkZIzs9yAtKJfmbRIoR5G7GQQYve5yRrAa1qYiboc=";
+    hash = "sha256-SO+64qO2Epq/nTuTtNr4XUDhGVl/gGGJHskyGfRysPE=";
   };
 
   clojureHome = stdenv.mkDerivation {
@@ -139,7 +139,7 @@ stdenv.mkDerivation (finalAttrs: {
 
     dontFixup = true;
 
-    outputHash = "sha256-Iv/NFCmpMtkUHSlFAKGdZ4OHzQMMsOM7jTivYSTHgMQ=";
+    outputHash = "sha256-3DnCK5JDkbuAL8Nf1i5rgpSS2HjDv77bGYLc4UJEdRU=";
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
   };
@@ -193,6 +193,7 @@ stdenv.mkDerivation (finalAttrs: {
     finalAttrs.passthru.melange-transit-melange
     finalAttrs.passthru.melange-fetch
     finalAttrs.passthru.rrbvec
+    finalAttrs.passthru.stm-spec-melange
   ];
 
   env.LOGSEQ_BUILD_TIME = "1970-01-01T00:00:00Z";
@@ -230,6 +231,37 @@ stdenv.mkDerivation (finalAttrs: {
       test -e "static/node_modules/$dependency/package.json" \
         || { echo "missing static runtime dependency: $dependency" >&2; exit 1; }
     done
+
+    # @electron/rebuild resolves the ABI for electron 43.10.1 through the
+    # node-abi version pinned upstream (4.28.0), whose registry stops at
+    # electron 42 (marked future). Append the electron 43-45 entries the same
+    # way node-abi 4.45.0's registry does (future: true, so getNextTarget
+    # treats 45 as the latest line and getAbi resolves 43.10.1 -> ABI 148).
+    chmod -R u+w static/node_modules
+    python3 - <<'PY'
+import glob, json, os
+new_entries = [
+    {"runtime": "electron", "target": "43.0.0-alpha.1", "lts": False, "future": True, "abi": "148"},
+    {"runtime": "electron", "target": "44.0.0-alpha.1", "lts": False, "future": True, "abi": "149"},
+    {"runtime": "electron", "target": "45.0.0-alpha.1", "lts": False, "future": True, "abi": "150"},
+]
+candidates = glob.glob("static/node_modules/.pnpm/node-abi@*/node_modules/node-abi/abi_registry.json")
+candidates += glob.glob("static/node_modules/node-abi/abi_registry.json")
+assert candidates, "no node-abi package found in static/node_modules"
+for path in candidates:
+    with open(path) as f:
+        data = json.load(f)
+    targets = {e.get("target") for e in data if e.get("runtime") == "electron"}
+    for entry in new_entries:
+        if entry["target"] not in targets:
+            data.append(entry)
+    if os.path.islink(path):
+        os.unlink(path)
+    elif not os.access(path, os.W_OK):
+        os.chmod(path, 0o644)
+    with open(path, "w") as f:
+        json.dump(data, f)
+PY
 
     pnpm run cljs:release-electron
     pnpm run db-worker-node:bundle
@@ -325,8 +357,8 @@ stdenv.mkDerivation (finalAttrs: {
       src = fetchFromGitHub {
         owner = "logseq";
         repo = "melange-edn";
-        rev = "3cb79f278e972388a0a2b2ea1caec7a008a0b956";
-        hash = "sha256-mdkjo4csQrQw0uTYaQ2gjlGp2kHSjN3PL4ljFDDTwQ8=";
+        rev = "8a0a320d7baa6564d1d9c717988e7eea799b766b";
+        hash = "sha256-aFYkmh8/2bvuxuYzATem2b3R+2Zsm0T8puHceO8Fwlw=";
       };
       nativeBuildInputs = [ ocamlPackages.melange ];
       propagatedBuildInputs = [ ocamlPackages.melange ];
@@ -349,8 +381,8 @@ stdenv.mkDerivation (finalAttrs: {
       src = fetchFromGitHub {
         owner = "logseq";
         repo = "melange-transit";
-        rev = "38ca92e299cf34c897d9a44091fe86e55b1315ee";
-        hash = "sha256-zF5cku6WcBA/tfh0oJ1469ekyI3ObrBsGY/4b0WLXNI=";
+        rev = "40573ed93df3b2c854d0bd887c2f8a8e90225df2";
+        hash = "sha256-dPGgfTnlM90vnnv4Bk9xycEjd+so0r/FsWd80Rn6C+0=";
       };
       nativeBuildInputs = [ ocamlPackages.melange ];
       propagatedBuildInputs = [
@@ -364,10 +396,25 @@ stdenv.mkDerivation (finalAttrs: {
       src = fetchFromGitHub {
         owner = "logseq";
         repo = "rrbvec";
-        rev = "dd5ce904f91d53235b5136f7a771f3f074c3971d";
-        hash = "sha256-zYT7cMMWJivVSB6H/vUDnaajvUOYddh0MF2Zu/wIGq0=";
+        rev = "273fca0fed9486e60143de87df98bb1a292d32bd";
+        hash = "sha256-ZzcmVbqOfusnH15gZDtHYxs/USQ75OwQ9ZhEzid5WhE=";
       };
       nativeBuildInputs = [ ocamlPackages.melange ];
+    };
+    # New CLI dependency (opam-pinned upstream via
+    # git+https://github.com/logseq/stm_spec.git); the melange package of that
+    # repo provides the stm_spec_melange library used by cli/lib and cli/spec.
+    stm-spec-melange = ocamlPackages.buildDunePackage {
+      pname = "stm_spec_melange";
+      version = "0-unstable-2026-12-24";
+      src = fetchFromGitHub {
+        owner = "logseq";
+        repo = "stm_spec";
+        rev = "616e92496246592318b08d20d517e55a02fb3f42";
+        hash = "sha256-6wUbBVNGouB7l/slOBS5fsWbpmFCEM7AUTqvogd/F/4=";
+      };
+      nativeBuildInputs = [ ocamlPackages.melange ];
+      propagatedBuildInputs = [ ocamlPackages.melange ];
     };
   };
 

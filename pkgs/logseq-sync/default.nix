@@ -11,8 +11,8 @@ let
   # Keep only the store output name, without a Nix store reference. This lets
   # the wrapper opportunistically find Logseq without retaining/building it.
   logseqStoreName = builtins.unsafeDiscardStringContext (builtins.baseNameOf (toString logseq));
-  logseqRev = "9eaab9a171ed84088185b4c6b21401c9eeeaecf1";
-  sourceHash = "sha256-mx9IK4zKCm4pg61klFcTJJpS/QnDQholr21YUxKw51g=";
+  logseqRev = "33f9e685169c180fe9d63a549814ff1c9768965d";
+  sourceHash = "sha256-xaY7JehBvLW1NLrYmkkuzaADrFSzu7G16khVuoaiHMs=";
   src =
     fetchFromGitHub {
       owner = "geml-spec";
@@ -27,7 +27,7 @@ buildNpmPackage {
   inherit version src;
 
   npmDepsFetcherVersion = 2;
-  npmDepsHash = "sha256-H7M3kn2zQfuMGV6Yph+bQ//8y34LM9JYo2IWNYX6s70=";
+  npmDepsHash = "sha256-J+y6T6ysEfPT9NAlfCD7e8ky/m0mNSPzkBWuWN/ViuA=";
   dontNpmBuild = true;
 
   nativeBuildInputs = [ git ];
