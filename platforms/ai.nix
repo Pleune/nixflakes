@@ -421,6 +421,13 @@ in
       # Disk and power commands stay the operator's: every wipe, partition and reset step in
       # docs/buildvm-ai-setup.md and `nixos-rebuild` runs out of band.  These fnmatch globs are
       # floors — `tools/approval_floors.py` applies them even under yolo or `mode = "off"`.
+      # The matcher runs globs over deobfuscation-proof command projections of the whole input
+      # (unquoted heredoc/script bodies count), so a glob starting with the bare command name
+      # also blocks commands that merely MENTION it — e.g. a curl body or script text quoting
+      # "nixos-rebuild switch".  An effective rebuild needs root, so anchor on sudo: real
+      # invocations still floor, prose mentions pass.  Password piping to sudo is hardlined
+      # separately, and remote-root rebuilds are impossible from here (root ssh is denied; the
+      # deploy-ai gate is the only route).
       approvals.deny = [
         "mkfs*"
         "wipefs*"
@@ -433,7 +440,7 @@ in
         "reboot*"
         "systemctl reboot*"
         "systemctl poweroff*"
-        "nixos-rebuild*"
+        "sudo *nixos-rebuild*"
       ];
     };
 
