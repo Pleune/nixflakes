@@ -10,6 +10,35 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v3
+      - name: Repair corrupted flake input store paths
+        run: |
+          # While git-runner1 substituted from its own retired public cache
+          # (nix.pleunetowne.com -> its nix-serve), some flake-input store paths
+          # were left registered without valid content, and evaluation dies with
+          # "path ... is not valid". Re-import the locked input tree from git to
+          # make the path valid again. Needs the writable /nix mount that
+          # platforms/git-runner1.nix now gives the runner container; until that
+          # generation is live this step just warns.
+          path=$(nix eval --raw --impure --expr 'let f = builtins.getFlake (builtins.toString ./.); in toString f.inputs.private.secrets' 2>/dev/null) || true
+          if [ -n "$path" ] && ! nix-store --check-validity "$path" 2>/dev/null; then
+            bn=$(basename "$path")
+            rev=$(node -e "console.log(require('${GITHUB_WORKSPACE}/flake.lock').nodes['private'].locked.rev)")
+            git clone --quiet https://git.pleunetowne.com/mitchpleune/secrets.git /tmp/secrets-repair
+            git -C /tmp/secrets-repair checkout --quiet "$rev"
+            rm -rf /tmp/secrets-repair/.git
+            repaired=""
+            for name in "$bn" "${bn%-source}" source; do
+              rm -rf "/tmp/$name"
+              cp -a /tmp/secrets-repair "/tmp/$name"
+              if NIX_REMOTE= nix-store --dump "/tmp/$name" | NIX_REMOTE= nix-store --import >/dev/null 2>&1 && nix-store --check-validity "$path" 2>/dev/null; then
+                echo "repaired $path by re-importing with dumped name '$name'"
+                repaired=1
+                break
+              fi
+            done
+            [ -n "$repaired" ] || echo "::warning::could not repair $path; a root purge on git-runner1 is required (see PR notes)"
+            rm -rf "/tmp/$bn" "/tmp/${bn%-source}" /tmp/source /tmp/secrets-repair
+          fi
       - run: nix flake check --accept-flake-config --no-build
 
   build-devshell:

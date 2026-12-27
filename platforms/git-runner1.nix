@@ -135,11 +135,6 @@
       owner = "gitea-runner";
       mode = "660";
     };
-    "nix-serve.key" = {
-      file = "${private.secrets}/git-runner1-nix-serve.key";
-      # owner = "nix-serve";
-      mode = "660";
-    };
   };
 
   services.gitea-actions-runner = {
@@ -181,7 +176,7 @@
           };
         };
         container = {
-          options = "--mount type=bind,src=/nix,dst=/nix,ro --mount type=bind,src=/etc/containers,dst=/etc/containers,ro --mount type=bind,src=/etc/nix,dst=/etc/nix,ro --mount type=bind,src=/etc/static,dst=/etc/static,ro --cap-add=sys_nice";
+          options = "--mount type=bind,src=/nix,dst=/nix --mount type=bind,src=/etc/containers,dst=/etc/containers,ro --mount type=bind,src=/etc/nix,dst=/etc/nix,ro --mount type=bind,src=/etc/static,dst=/etc/static,ro --cap-add=sys_nice";
           valid_volumes = [
             "/nix"
             "/etc/containers"
@@ -193,13 +188,9 @@
     };
   };
 
-  services.nix-serve = {
-    enable = true;
-    package = pkgs.nix-serve-ng;
-    openFirewall = true;
-    secretKeyFile = config.age.secrets."nix-serve.key".path;
-    extraParams = "--quiet";
-  };
+  # nix-serve used to run here and nix.pleunetowne.com pointed at it, i.e. the
+  # CI builder substituted from itself. The signed binary cache now lives on
+  # buildvm (platforms/buildvm.nix); nix.pleunetowne.com should forward there.
 
   nixflakes.makeUser = false;
   system.stateVersion = "25.05";
