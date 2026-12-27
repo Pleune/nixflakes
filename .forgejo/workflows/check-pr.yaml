@@ -1,0 +1,53 @@
+name: nixflakes-pr-check
+on:
+  pull_request:
+    branches:
+      - main
+
+# Check-only workflow for PRs: build.yaml triggers on main pushes alone, so
+# until now a broken check could only be discovered by merging it. Deploys
+# stay exclusive to main-push runs (this workflow never ships anything).
+env:
+  NIX_CONFIG: |
+    extra-substituters = http://buildvm.home.pleunetowne.com:5000
+    extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
+
+jobs:
+  check:
+    runs-on: nix
+    steps:
+      - uses: actions/checkout@v3
+      - name: Check (with poisoned-path self-repair)
+        run: |
+          # The runner daemon can import a store path once, fail the download
+          # midway, and register it anyway; nix then trusts the DB and errors
+          # "path ... is not valid" and never re-fetches. Repair by substituting
+          # every such path from the buildvm cache (then cache.nixos.org).
+          # The NIX_CONFIG overrides above need the host's trusted-users += uid:0
+          # (ships via deploy-git-runner1); the NIX_REMOTE= fallback needs the rw /nix mount.
+          CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
+          for attempt in 1 2 3; do
+            if out=$(nix flake check --accept-flake-config --no-build 2>&1); then
+              printf '%s\n' "$out"; exit 0
+            fi
+            # Show the failure before anything else: -e + pipefail made the
+            # bad= grep abort the script (and eat the error) when the failure
+            # was not a poisoned path.
+            printf '%s\n' "$out" >&2
+            bad=$(printf '%s\n' "$out" | grep "is not valid" \
+                  | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u) || true
+            fixed=0
+            for p in $bad; do
+              for cache in $CACHES; do
+                if nix copy --from "$cache" "$p" 2>/dev/null \
+                   || NIX_REMOTE= nix copy --from "$cache" "$p" 2>/dev/null; then
+                  echo "re-substituted $p from $cache"; fixed=1; break
+                fi
+              done
+            done
+            if [ "$fixed" = 0 ]; then
+              echo "::error::check failed; no poisoned path could be re-imported"
+              exit 1
+            fi
+          done
+          exit 1
