@@ -63,6 +63,13 @@
         "buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U="
       ];
 
+      # CI job containers run as uid 0. Trusting them lets the pipeline's
+      # NIX_CONFIG (see .forgejo/workflows/build.yaml) override substituters
+      # per-job instead of depending on this host's generation, and lets jobs
+      # repair store registrations through the daemon. Acceptable because this
+      # is the LAN-only CI host that already executes arbitrary pipeline code.
+      trusted-users = [ "uid:0" ];
+
       # Primary binary cache: buildvm builds everything beforehand (the nightly run and
       # manual pushes execute there), so CI substitutes from its LAN cache instead of
       # rebuilding.  NixOS list options append across modules, so this lands BEFORE the

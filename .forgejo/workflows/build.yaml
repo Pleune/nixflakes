@@ -4,241 +4,58 @@ on:
     branches:
       - main
 
+# Builds happen on buildvm (the nightly run and manual pushes execute there);
+# CI only checks and deploys. Deploy jobs substitute the closure from the build
+# VM cache on the runner and prefetch it on each target, so nothing is rebuilt
+# here. These NIX_CONFIG overrides beat the host nix.conf only because the
+# daemon trusts the job containers (platforms/git-runner1.nix: trusted-users
+# += uid:0). The runner no longer serves a cache itself — nix.pleunetowne.com
+# should forward to buildvm, never back to this host.
+env:
+  NIX_CONFIG: |
+    extra-substituters = http://buildvm.home.pleunetowne.com:5000
+    extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
+
 jobs:
   check:
     runs-on: nix
     steps:
       - name: Checkout
         uses: actions/checkout@v3
-      - name: Repair corrupted flake input store paths
+      - name: Repair poisoned flake-input store paths
         run: |
-          # While git-runner1 substituted from its own retired public cache
-          # (nix.pleunetowne.com -> its nix-serve), some flake-input store paths
-          # were left registered without valid content, and evaluation dies with
-          # "path ... is not valid". Re-import the locked input tree from git to
-          # make the path valid again. Needs the writable /nix mount that
-          # platforms/git-runner1.nix now gives the runner container; until that
-          # generation is live this step just warns.
-          path=$(nix eval --raw --impure --expr 'let f = builtins.getFlake (builtins.toString ./.); in toString f.inputs.private.secrets' 2>/dev/null) || true
-          if [ -n "$path" ] && ! nix-store --check-validity "$path" 2>/dev/null; then
-            bn=$(basename "$path")
-            rev=$(node -e "console.log(require('${GITHUB_WORKSPACE}/flake.lock').nodes['private'].locked.rev)")
-            git clone --quiet https://git.pleunetowne.com/mitchpleune/secrets.git /tmp/secrets-repair
-            git -C /tmp/secrets-repair checkout --quiet "$rev"
-            rm -rf /tmp/secrets-repair/.git
-            repaired=""
-            for name in "$bn" "${bn%-source}" source; do
-              rm -rf "/tmp/$name"
-              cp -a /tmp/secrets-repair "/tmp/$name"
-              if NIX_REMOTE= nix-store --dump "/tmp/$name" | NIX_REMOTE= nix-store --import >/dev/null 2>&1 && nix-store --check-validity "$path" 2>/dev/null; then
-                echo "repaired $path by re-importing with dumped name '$name'"
-                repaired=1
-                break
-              fi
-            done
-            [ -n "$repaired" ] || echo "::warning::could not repair $path; a root purge on git-runner1 is required (see PR notes)"
-            rm -rf "/tmp/$bn" "/tmp/${bn%-source}" /tmp/source /tmp/secrets-repair
-          fi
+          # A busted substitute can leave a store path registered with missing
+          # contents; Nix trusts the registration, so eval dies later with
+          # "path ... is not valid" and never re-fetches. Re-fetch the locked
+          # input and re-import it: import overwrites the bad registration,
+          # no deletion needed (deleting would cascade onto referrers, which
+          # include the running system).
+          path=$(nix eval --raw --impure --expr 'let f = builtins.getFlake (builtins.toString ./.); in toString f.inputs.private.secrets')
+          if nix-store --check-validity "$path" 2>/dev/null; then exit 0; fi
+          echo "::warning::flake input store path is invalid: $path"
+          nix-store --realise "$path" 2>/dev/null && exit 0   # from the build VM cache, if it serves
+          # mitchpleune/secrets is public — clone the locked rev and re-import
+          # under candidate dump names until the exact poisoned path validates.
+          rev=$(node -e 'const fs=require("fs"); console.log(JSON.parse(fs.readFileSync("./flake.lock")).nodes.private.locked.rev)')
+          git clone --quiet https://git.pleunetowne.com/mitchpleune/secrets.git /tmp/priv-src
+          git -C /tmp/priv-src fetch --depth 1 origin "$rev" && git -C /tmp/priv-src checkout --quiet FETCH_HEAD
+          rm -rf /tmp/priv-src/.git
+          bn=$(basename "$path")
+          for name in "${bn%-source}" "$bn" source; do
+            rm -rf /tmp/priv-dump && mkdir -p /tmp/priv-dump
+            cp -a /tmp/priv-src "/tmp/priv-dump/$name"
+            if NIX_REMOTE= nix-store --dump "/tmp/priv-dump/$name" | NIX_REMOTE= nix-store --import 2>/dev/null \
+               && nix-store --check-validity "$path" 2>/dev/null; then
+              echo "re-imported $path (dumped as $name)"; exit 0
+            fi
+          done
+          echo "::warning::could not repair $path; re-import it as root on git-runner1"
+          exit 0
       - run: nix flake check --accept-flake-config --no-build
-
-  build-devshell:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nix develop --accept-flake-config -c "true" && break; done
-
-  build-mitchvim:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nix build --accept-flake-config .#mitchvim && break; done
-
-  build-os-wsl:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#wsl && break; done
-
-  build-os-lxc:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#lxc && break; done
-
-  build-os-surface:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#surface && break; done
-
-  build-os-git:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#git && break; done
-
-  build-os-git-runner1:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#git-runner1 && break; done
-
-  build-os-immich:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#immich && break; done
-
-  build-os-nextcloud:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#nextcloud && break; done
-
-  build-os-llm:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#llm && break; done
-
-  build-os-jump:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#jump && break; done
-
-  build-os-notes:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#notes && break; done
-
-  build-os-nas:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: deploy key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "${{ secrets.DEPLOY_SSH_PUB }}" > ~/.ssh/id_ed25519.pub && chmod 666 ~/.ssh/id_ed25519.pub
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-      - name: Checkout
-        uses: actions/checkout@v3
-      - run: for i in {1..10}; do nixos-rebuild build --accept-flake-config --flake .#nas && break; done
 
   deploy-git:
     runs-on: nix
-    needs: build-os-git
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
@@ -261,15 +78,13 @@ jobs:
 
   deploy-immich:
     runs-on: nix
-    needs: build-os-immich
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#immich)
           ssh -i deploy.key -o StrictHostKeychecking=no root@immich.home.pleunetowne.com \
             "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
@@ -284,15 +99,13 @@ jobs:
 
   deploy-nextcloud:
     runs-on: nix
-    needs: build-os-nextcloud
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nextcloud)
           ssh -i deploy.key -o StrictHostKeychecking=no root@nextcloud.home.pleunetowne.com \
             "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
@@ -307,15 +120,13 @@ jobs:
 
   deploy-llm:
     runs-on: nix
-    needs: build-os-llm
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#llm)
           ssh -i deploy.key -o StrictHostKeychecking=no root@llm.home.pleunetowne.com \
             "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
@@ -330,15 +141,13 @@ jobs:
 
   deploy-jump:
     runs-on: nix
-    needs: build-os-jump
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#jump)
           ssh -i deploy.key -o StrictHostKeychecking=no root@jump.home.pleunetowne.com \
             "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
@@ -353,15 +162,13 @@ jobs:
 
   deploy-notes:
     runs-on: nix
-    needs: build-os-notes
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#notes)
           ssh -i deploy.key -o StrictHostKeychecking=no root@notes.home.pleunetowne.com \
             "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
@@ -376,15 +183,13 @@ jobs:
 
   deploy-nas:
     runs-on: nix
-    needs: build-os-nas
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nas)
           ssh -i deploy.key -o StrictHostKeychecking=no root@nas.home.pleunetowne.com \
             "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
@@ -399,15 +204,13 @@ jobs:
 
   deploy-git-runner1:
     runs-on: nix
-    needs: build-os-git-runner1
+    needs: check
     steps:
       - name: Checkout
         uses: actions/checkout@v3
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#git-runner1)
           ssh -i deploy.key -o StrictHostKeychecking=no root@git-runner1.home.pleunetowne.com \
             "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
@@ -420,11 +223,5 @@ jobs:
           git config user.email "$(git log -1 --pretty=format:'%ae')"
           git tag -f deploy-git-runner1
           git push origin deploy-git-runner1 --force
-          ssh -i deploy.key -o StrictHostKeychecking=no git-runner1.home.pleunetowne.com 'systemctl reboot --when="+1 hour"'
-      - name: Tag deploy
-        run: |
-          git config user.name "CI"
-          git config user.email "ci@example.com"
-          tag="deploy-git-runner1-$(date +'%Y%m%d%H%M%S')"
-          git tag "$tag"
-          git push origin "$tag"
+          git tag "deploy-git-runner1-$(date +'%Y%m%d%H%M%S')"
+          git push origin "deploy-git-runner1-$(date +'%Y%m%d%H%M%S')"
