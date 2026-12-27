@@ -55,6 +55,24 @@
       cores = 8;
       max-substitution-jobs = 2;
 
+      # CI runs here and buildvm prebuilds everything in this repo, so pull
+      # from the build VM cache first; cache.nixos.org stays as fallback.
+      # Only this CI host knows about buildvm — laptops/other hosts must not.
+      substituters = [ "http://buildvm.home.pleunetowne.com:5000" ];
+      extra-trusted-public-keys = [
+        "buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U="
+      ];
+
+      # Primary binary cache: buildvm builds everything beforehand (the nightly run and
+      # manual pushes execute there), so CI substitutes from its LAN cache instead of
+      # rebuilding.  NixOS list options append across modules, so this lands BEFORE the
+      # cache.nixos.org entry from config/nixos/core/nix — and Nix tries substituters in
+      # order, making buildvm the primary with cache.nixos.org as fallback for anything
+      # buildvm has never built.
+      # The cache is signed (nix-serve-ng on buildvm); the pubkey is in flake.nix's
+      # extra-trusted-public-keys, and trust is required because the runner talks to the
+      # NixOS daemon (NIX_REMOTE=daemon) — a user-set substituter would be ignored.
+
       # The gccarch options do not get added until after the hostPlatform is added
       # bootstrap adding them since we know this system is alderlake anyways
       system-features = [
