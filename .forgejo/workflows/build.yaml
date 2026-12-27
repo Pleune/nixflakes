@@ -22,36 +22,39 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v3
-      - name: Repair poisoned flake-input store paths
+      - name: Check (with poisoned-path self-repair)
         run: |
           # A busted substitute can leave a store path registered with missing
           # contents; Nix trusts the registration, so eval dies later with
-          # "path ... is not valid" and never re-fetches. Re-fetch the locked
-          # input and re-import it: import overwrites the bad registration,
-          # no deletion needed (deleting would cascade onto referrers, which
-          # include the running system).
-          path=$(nix eval --raw --impure --expr 'let f = builtins.getFlake (builtins.toString ./.); in toString f.inputs.private.secrets')
-          if nix-store --check-validity "$path" 2>/dev/null; then exit 0; fi
-          echo "::warning::flake input store path is invalid: $path"
-          nix-store --realise "$path" 2>/dev/null && exit 0   # from the build VM cache, if it serves
-          # mitchpleune/secrets is public — clone the locked rev and re-import
-          # under candidate dump names until the exact poisoned path validates.
-          rev=$(node -e 'const fs=require("fs"); console.log(JSON.parse(fs.readFileSync("./flake.lock")).nodes.private.locked.rev)')
-          git clone --quiet https://git.pleunetowne.com/mitchpleune/secrets.git /tmp/priv-src
-          git -C /tmp/priv-src fetch --depth 1 origin "$rev" && git -C /tmp/priv-src checkout --quiet FETCH_HEAD
-          rm -rf /tmp/priv-src/.git
-          bn=$(basename "$path")
-          for name in "${bn%-source}" "$bn" source; do
-            rm -rf /tmp/priv-dump && mkdir -p /tmp/priv-dump
-            cp -a /tmp/priv-src "/tmp/priv-dump/$name"
-            if NIX_REMOTE= nix-store --dump "/tmp/priv-dump/$name" | NIX_REMOTE= nix-store --import 2>/dev/null \
-               && nix-store --check-validity "$path" 2>/dev/null; then
-              echo "re-imported $path (dumped as $name)"; exit 0
+          # "path ... is not valid" and never re-fetches. Repair by substituting
+          # the path again from a cache: re-registration overwrites the bad
+          # entry, and the nar is signature-checked. Deletion is never used —
+          # referrers include the running system. The daemon-side substitute
+          # needs the host's trusted-users += uid:0 (ships via deploy-git-runner1);
+          # the NIX_REMOTE= fallback needs the rw /nix mount.
+          CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
+          for attempt in 1 2 3; do
+            if out=$(nix flake check --accept-flake-config --no-build 2>&1); then
+              printf '%s\n' "$out"; exit 0
+            fi
+            bad=$(printf '%s\n' "$out" | grep "is not valid" \
+                  | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u)
+            fixed=0
+            for p in $bad; do
+              for cache in $CACHES; do
+                if nix copy --from "$cache" "$p" 2>/dev/null \
+                   || NIX_REMOTE= nix copy --from "$cache" "$p" 2>/dev/null; then
+                  echo "re-substituted $p from $cache"; fixed=1; break
+                fi
+              done
+            done
+            if [ "$fixed" = 0 ]; then
+              printf '%s\n' "$out" >&2
+              echo "::error::check failed; no poisoned path could be re-imported"
+              exit 1
             fi
           done
-          echo "::warning::could not repair $path; re-import it as root on git-runner1"
-          exit 0
-      - run: nix flake check --accept-flake-config --no-build
+          printf '%s\n' "$out" >&2; exit 1
 
   deploy-git:
     runs-on: nix
@@ -66,7 +69,7 @@ jobs:
           # deploy-rs's nix-copy below then transfers only what is missing.
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#git)
           ssh -i deploy.key -o StrictHostKeychecking=no root@git.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#git"
       - name: Tag deploy
@@ -87,7 +90,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#immich)
           ssh -i deploy.key -o StrictHostKeychecking=no root@immich.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#immich"
       - name: Tag deploy
@@ -108,7 +111,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nextcloud)
           ssh -i deploy.key -o StrictHostKeychecking=no root@nextcloud.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#nextcloud"
       - name: Tag deploy
@@ -129,7 +132,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#llm)
           ssh -i deploy.key -o StrictHostKeychecking=no root@llm.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#llm"
       - name: Tag deploy
@@ -150,7 +153,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#jump)
           ssh -i deploy.key -o StrictHostKeychecking=no root@jump.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#jump"
       - name: Tag deploy
@@ -171,7 +174,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#notes)
           ssh -i deploy.key -o StrictHostKeychecking=no root@notes.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#notes"
       - name: Tag deploy
@@ -192,7 +195,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nas)
           ssh -i deploy.key -o StrictHostKeychecking=no root@nas.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#nas --boot"
       - name: Tag deploy
@@ -213,7 +216,7 @@ jobs:
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
           SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#git-runner1)
           ssh -i deploy.key -o StrictHostKeychecking=no root@git-runner1.home.pleunetowne.com \
-            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
             || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#git-runner1 --boot"
           ssh -i deploy.key -o StrictHostKeychecking=no git-runner1.home.pleunetowne.com 'systemctl reboot --when="+1 hour"'
