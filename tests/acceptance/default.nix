@@ -46,6 +46,7 @@ in
         {
           id = "home";
           host = "git.pleunetowne.com";
+          hostPort = 9100;
           port = 3000;
           scheme = "https";
           path = "/";
@@ -68,6 +69,7 @@ in
         {
           id = "web";
           host = "jellyfin.test";
+          hostPort = 9110;
           port = 8096;
           scheme = "http";
           path = "/";
@@ -90,6 +92,7 @@ in
         {
           id = "web";
           host = "notes.pleunetowne.com";
+          hostPort = 9120;
           port = 443;
           scheme = "https";
           path = "/";
@@ -114,6 +117,7 @@ in
         {
           id = "web";
           host = "paperless.pleunetowne.com";
+          hostPort = 9130;
           port = 443;
           scheme = "https";
           path = "/";
@@ -137,6 +141,7 @@ in
           # the federation contract is intact without needing a live homeserver.
           id = "wellknown";
           host = "matrix.pleunetowne.com";
+          hostPort = 9140;
           port = 443;
           scheme = "https";
           path = "/.well-known/matrix/client";
@@ -159,6 +164,7 @@ in
         {
           id = "web";
           host = "cloud.pleunetowne.com";
+          hostPort = 9150;
           port = 443;
           scheme = "https";
           path = "/";
@@ -189,6 +195,7 @@ in
         {
           id = "web";
           host = "immich.home.pleunetowne.com";
+          hostPort = 9160;
           port = 443;
           scheme = "https";
           path = "/";

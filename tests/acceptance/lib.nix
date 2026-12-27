@@ -4,6 +4,60 @@
 # reach every nested module exactly as they do under mkSystem.
 { testers, pkgs, lib }:
 { name, platform, fixtures, checks, specialArgs }:
+let
+  # Opt-in browser evidence: url entries carrying `hostPort` are slirp-
+  # forwarded to the driver host's loopback; when the eval sees ACCEPTANCE_SHOTS
+  # (build with --impure --option sandbox false) headless Chromium
+  # on the driver host screenshots each endpoint into that directory.
+  # The dir must be writable by the unsandboxed nixbld build user (e.g.
+  # /tmp/acceptance-shots — nixbld cannot traverse /home/<user>).
+  # Screenshots are PR evidence, not assertions: failures are swallowed so they
+  # can never fail a check. os/subprocess are imported locally: the driver's
+  # `ty` type check rejects the runtime-injected `os` global.
+  shots = builtins.filter (c: c ? hostPort) checks.urls;
+  shotsEnabled = shots != [] && builtins.getEnv "ACCEPTANCE_SHOTS" != "";
+  shotsDir = builtins.getEnv "ACCEPTANCE_SHOTS";
+  # Chromium runs bare on the driver host: point fontconfig at a real font
+  # tree or pages render with missing glyphs.
+  fontsConf = pkgs.writeText "acceptance-fonts.conf" ''
+    <?xml version="1.0"?>
+    <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+    <fontconfig>
+      <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
+      <cachedir>/tmp/fc-cache-acceptance</cachedir>
+    </fontconfig>
+  '';
+  shotLines =
+    if !shotsEnabled then ""
+    else
+      "import os as _os\nimport subprocess as _sp\n"
+      + builtins.concatStringsSep "\n" (builtins.map (c: ''
+        try:
+            _os.makedirs("${shotsDir}", exist_ok=True)
+            _tmp = _os.environ.get("TMPDIR", "/tmp")
+            _sp.run(
+                [
+                    "${pkgs.chromium}/bin/chromium",
+                    "--headless=new", "--no-sandbox", "--disable-gpu",
+                    "--disable-dev-shm-usage", "--ignore-certificate-errors",
+                    "--no-first-run", "--no-default-browser-check",
+                    # NOTE: `=` form is required — a separate argv value makes
+                    # headless parse "MAP <host> 127.0.0.1" as extra targets.
+                    "--host-resolver-rules=MAP ${c.host} 127.0.0.1",
+                    "--window-size=1440,900", "--virtual-time-budget=8000",
+                    "--timeout=20000", "--hide-scrollbars",
+                    "--screenshot=${shotsDir}/${name}-${c.id}.png",
+                    "${c.scheme}://${c.host}:${toString c.hostPort}${c.path}",
+                ],
+                env={**_os.environ, "HOME": _tmp, "XDG_CACHE_HOME": _tmp,
+                     "FONTCONFIG_FILE": "${fontsConf}"},
+                check=False, timeout=120,
+                stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
+            )
+        except Exception:
+            pass
+      '') shots);
+in
 testers.runNixOSTest {
   name = "${name}-acceptance";
   # Driver-level node.specialArgs (probe-verified on this nixpkgs): every module
@@ -61,6 +115,15 @@ testers.runNixOSTest {
       # Jellyfin 12+ hard-fails startup unless /var/lib has 2 GiB free; the test
       # root fs needs headroom above the small qemu default. (MiB, per qemu-vm option.)
       virtualisation.diskSize = checks.disk or 8192;
+      # Browser evidence (see shotLines): expose the checked ports on the driver
+      # host's loopback via slirp hostfwd. Forwarded connections arrive on the
+      # guest's eth0, so the firewall must accept them, not only loopback.
+      virtualisation.forwardPorts = map (c: {
+        from = "host";
+        host.port = c.hostPort;
+        guest.port = c.port;
+      }) shots;
+      networking.firewall.allowedTCPPorts = map (c: c.port) shots;
     };
   testScript =
     { ... }:
@@ -153,5 +216,6 @@ testers.runNixOSTest {
       ${builtins.concatStringsSep "\n" listenerWaits}
       ${builtins.concatStringsSep "\n" urlChecks}
       ${builtins.concatStringsSep "\n" containsChecks}
+      ${shotLines}
     '';
 }
