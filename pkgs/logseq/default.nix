@@ -32,9 +32,9 @@
 let
   electron = electron_43;
   pnpm = pnpm_10;
-  version = "2.0.4-alpha+nightly.20261224";
-  logseqRev = "637288608264a4dcbea33530b8094e57f721fcb7";
-  sourceHash = "sha256-o0jgQhH+aE7Ufq2ApFT4vKn9qAtSkFqs1waMfi04PuQ=";
+  version = "2.0.4-alpha+nightly.20261227";
+  logseqRev = "afc15c674e3b2f52ccd53c3014f44159f0d35a16";
+  sourceHash = "sha256-siX26zxkWd8ko5Y1xPbcWhh315DOV/RhSCl+z6AvmTU=";
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "logseq";
