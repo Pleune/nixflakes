@@ -37,8 +37,11 @@ jobs:
             if out=$(nix flake check --accept-flake-config --no-build 2>&1); then
               printf '%s\n' "$out"; exit 0
             fi
+            # Surface the error before anything else: with -e/pipefail a failing
+            # grep used to kill the script before its output was ever printed.
+            printf '%s\n' "$out" >&2
             bad=$(printf '%s\n' "$out" | grep "is not valid" \
-                  | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u)
+                  | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u) || true
             fixed=0
             for p in $bad; do
               for cache in $CACHES; do
@@ -49,7 +52,6 @@ jobs:
               done
             done
             if [ "$fixed" = 0 ]; then
-              printf '%s\n' "$out" >&2
               echo "::error::check failed; no poisoned path could be re-imported"
               exit 1
             fi
