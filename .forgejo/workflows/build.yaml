@@ -216,6 +216,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#git)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@git.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#git"
       - name: Tag deploy
         run: |
@@ -233,6 +239,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#immich)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@immich.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#immich"
       - name: Tag deploy
         run: |
@@ -250,6 +262,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nextcloud)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@nextcloud.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#nextcloud"
       - name: Tag deploy
         run: |
@@ -267,6 +285,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#llm)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@llm.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#llm"
       - name: Tag deploy
         run: |
@@ -284,6 +308,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#jump)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@jump.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#jump"
       - name: Tag deploy
         run: |
@@ -301,6 +331,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#notes)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@notes.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#notes"
       - name: Tag deploy
         run: |
@@ -318,6 +354,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nas)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@nas.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#nas --boot"
       - name: Tag deploy
         run: |
@@ -335,6 +377,12 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#git-runner1)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@git-runner1.home.pleunetowne.com \
+            "nix store substitute --from http://buildvm.home.pleunetowne.com:5000 --to store '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
           nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#git-runner1 --boot"
           ssh -i deploy.key -o StrictHostKeychecking=no git-runner1.home.pleunetowne.com 'systemctl reboot --when="+1 hour"'
       - name: Tag deploy
