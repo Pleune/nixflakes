@@ -31,11 +31,11 @@ eval_attrs() { # <flake-subsystem-ref> <attr-expr>
 # Enumerate per-subsystem (a bare `--apply` over `.` fails on defaultPackage).
 {
   eval_attrs "$REF#nixosConfigurations" \
-    'a: builtins.concatStringsSep "\n" (map (n: ".#nixosConfigurations.${n}.config.system.build.toplevel.drvPath") (builtins.attrNames a))'
+    'a: builtins.concatStringsSep "\n" (map (n: ".#nixosConfigurations.${n}.config.system.build.toplevel.drvPath") (builtins.attrNames a)) + "\n"'
   eval_attrs "$REF#checks.x86_64-linux" \
-    'a: builtins.concatStringsSep "\n" (map (n: ".#checks.x86_64-linux.${n}.drvPath") (builtins.attrNames a))'
+    'a: builtins.concatStringsSep "\n" (map (n: ".#checks.x86_64-linux.${n}.drvPath") (builtins.attrNames a)) + "\n"'
   eval_attrs "$REF#packages.x86_64-linux" \
-    'a: builtins.concatStringsSep "\n" (map (n: ".#packages.x86_64-linux.${n}.drvPath") (builtins.attrNames a))'
+    'a: builtins.concatStringsSep "\n" (map (n: ".#packages.x86_64-linux.${n}.drvPath") (builtins.attrNames a)) + "\n"'
 } | grep -v '^$' > /tmp/publish-attrs.$$ || { echo "attr enumeration failed"; exit 1; }
 
 fail=0
