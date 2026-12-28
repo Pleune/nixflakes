@@ -101,6 +101,17 @@ in
     { device = "/dev/disk/by-uuid/0dd11fcf-bf0d-414c-9749-a326503086fb"; }
   ];
 
+  # nohang: a humane low-memory handler that acts before the kernel OOM killer does.
+  # This host sits near full RAM most of the day (gateway, backend, strata, the build VM),
+  # and an unattended OOM event picks a victim at random -- including the Hermes gateway.
+  # nohang watches PSI, kills the largest offender with a report, and can react to
+  # swap/zram pressure instead of only to allocation failure.  `basic` is upstream's
+  # server tuning; this box is headless (the desktop units run in the guest, not here).
+  services.nohang = {
+    enable = true;
+    configPath = "basic";
+  };
+
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
   hardware.cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
 

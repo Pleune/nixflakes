@@ -93,6 +93,16 @@ in
     nix.settings.max-jobs = 2;
     nix.settings.cores = 2;
 
+    # nohang (humane OOM handler) alongside zram: on an 8 GiB builder the kernel's OOM
+    # killer is a coin flip that routinely kills the nix builder mid-build and leaves no
+    # attributable failure.  nohang watches PSI, kills the largest offender, and logs what
+    # it killed and why, so an OOM failure names its victim.  `basic` = upstream's server
+    # tuning; the desktop units are optional here, the builder is the critical workload.
+    services.nohang = {
+      enable = true;
+      configPath = "basic";
+    };
+
     # ── Networking: static addressing on qemu's NAT ────────────────────────────────────
     # `buildvm.service` gives the guest a virtio NIC on qemu's user-mode network and pins the subnet it
     # NATs (`net=10.0.2.0/24`, `host=10.0.2.2`, `dns=10.0.2.3`, `dhcpstart=10.0.2.15`).  The guest is
