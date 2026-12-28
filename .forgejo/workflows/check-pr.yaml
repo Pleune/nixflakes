@@ -17,46 +17,75 @@ jobs:
     runs-on: nix
     steps:
       - uses: actions/checkout@v3
-      - name: Check (with poisoned-path self-repair)
+      - name: Check (daemon mode, materialize-then-check)
         run: |
-          # The runner daemon can import a store path once, fail the download
-          # midway, and register it anyway; nix then trusts the DB and errors
-          # "path ... is not valid" and never re-fetches. Repair by substituting
-          # every such path from the buildvm cache (then cache.nixos.org).
-          # The NIX_CONFIG overrides above need the host's trusted-users += uid:0
-          # (ships via deploy-git-runner1); the NIX_REMOTE= fallback needs the rw /nix mount.
-          # Nested <hash>-<hash>-source paths are NOT poison: nix 2.35 realizes
-          # flake-input string contexts at eval time into paths a clean runner
-          # store never fetched ("is not a valid store path"). Each attempt fixes
-          # one frontier, so the loop needs several rounds; every such path is
-          # served by one of the caches below (secrets-nested only by buildvm).
-          # --no-daemon is NOT cosmetic: nix 2.35 realizes derivation contexts
-          # (incl. fresh .drv files) at eval time, and the daemon gives the CLI
-          # no way to write those; direct mode (uid 0, rw /nix) writes them
-          # itself, which is how the clean-store repro converged.
+          # Why this is two phases, in daemon mode, with no NIX_REMOTE=:
+          # nix 2.35 realizes store-path contexts at eval time. That produces
+          # two kinds of paths a clean runner store never had:
+          #  - nested <hash>-<hash>-source copies of flake inputs — every one
+          #    of those is served by a cache (the secrets-nested one only by
+          #    buildvm), so they just need substituting;
+          #  - fresh .drv files born in the eval itself (test fixtures,
+          #    mini-flakes). No cache can serve those, and --no-build makes the
+          #    daemon refuse to build them -> "path ... is not valid" with no
+          #    possible repair. Direct mode only "worked" by accident.
+          # Phase 1 evaluates every output's .drvPath WITHOUT --no-build: the
+          # daemon substitutes everything large from the caches and builds only
+          # the tiny eval-born derivations (verified on git-runner1: eval of
+          # checks.deploy-ai-live-deploy.drvPath builds mini-tree et al. and
+          # exits 0). Phase 2 then runs the real --no-build check, which now
+          # passes because nothing is missing.
+          # Repair (re-substitute from a cache, never delete — referrers
+          # include the running system) handles poisoned registrations and
+          # nested paths that only exist in one cache; each attempt fixes one
+          # frontier path, so each attribute gets several rounds.
           CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
-          for attempt in 1 2 3 4 5 6 7 8; do
-            if out=$(NIX_REMOTE= nix flake check --accept-flake-config --no-build 2>&1); then
-              printf '%s\n' "$out"; exit 0
-            fi
-            # Show the failure before anything else: -e + pipefail made the
-            # bad= grep abort the script (and eat the error) when the failure
-            # was not a poisoned path.
-            printf '%s\n' "$out" >&2
-            bad=$(printf '%s\n' "$out" | grep -E "is not valid|is not a valid store path|cannot substitute path" \
+          repair() {
+            # Surface the failure first: with -e/pipefail a failing grep used
+            # to kill the script before its output was ever printed.
+            printf '%s\n' "$1" >&2
+            local bad p cache fixed=0
+            bad=$(printf '%s\n' "$1" | grep -E "is not valid|is not a valid store path|cannot substitute path" \
                   | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u) || true
-            fixed=0
             for p in $bad; do
               for cache in $CACHES; do
-                if nix copy --from "$cache" "$p" 2>/dev/null \
-                   || NIX_REMOTE= nix copy --from "$cache" "$p" 2>/dev/null; then
+                if nix copy --from "$cache" "$p" 2>/dev/null; then
                   echo "re-substituted $p from $cache"; fixed=1; break
                 fi
               done
             done
-            if [ "$fixed" = 0 ]; then
+            [ "$fixed" = 1 ]
+          }
+
+          ATTRS=$(nix eval --accept-flake-config --no-update-lock-file --raw --apply \
+            'f: builtins.concatStringsSep "\n" (
+               (map (n: "nixosConfigurations.${n}") (builtins.attrNames f.nixosConfigurations))
+               ++ (map (n: "checks.x86_64-linux.${n}") (builtins.attrNames f.checks.x86_64-linux))
+               ++ (map (n: "packages.x86_64-linux.${n}") (builtins.attrNames f.packages.x86_64-linux)))' \
+            .)
+          for a in $ATTRS; do
+            ok=0
+            for attempt in 1 2 3 4 5 6 7 8; do
+              if out=$(nix eval --accept-flake-config --no-update-lock-file "$a.drvPath" 2>&1); then
+                ok=1; break
+              fi
+              repair "$out" || { echo "::error::$a failed and no listed path could be re-substituted"; exit 1; }
+            done
+            if [ "$ok" != 1 ]; then
+              echo "::error::$a still failing after 8 repair rounds"; exit 1
+            fi
+          done
+
+          # Phase 2: the real check. Every derivation phase 1 materialized is
+          # now valid, so --no-build passes through the daemon with no direct
+          # mode anywhere.
+          for attempt in 1 2 3; do
+            if out=$(nix flake check --accept-flake-config --no-build 2>&1); then
+              printf '%s\n' "$out"; exit 0
+            fi
+            if ! repair "$out"; then
               echo "::error::check failed; no poisoned path could be re-imported"
               exit 1
             fi
           done
-          exit 1
+          printf '%s\n' "$out" >&2; exit 1
