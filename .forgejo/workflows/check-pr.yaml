@@ -36,7 +36,7 @@ jobs:
           # itself, which is how the clean-store repro converged.
           CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
           for attempt in 1 2 3 4 5 6 7 8; do
-            if out=$(nix --no-daemon flake check --accept-flake-config --no-build 2>&1); then
+            if out=$(NIX_REMOTE= nix flake check --accept-flake-config --no-build 2>&1); then
               printf '%s\n' "$out"; exit 0
             fi
             # Show the failure before anything else: -e + pipefail made the
