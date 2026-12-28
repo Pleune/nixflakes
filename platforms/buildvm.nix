@@ -537,6 +537,44 @@ in
       openFirewall = true;
     };
 
+    # Publish eval-born .drv paths (VM-test fixtures like mini-tree.drv) into
+    # the store so nix-serve-ng above can serve them.  A Nix daemon never
+    # writes content for paths realized at eval time, and CI checks run
+    # --no-build, so a runner hits "path '…-mini-tree.drv' is not valid" on
+    # deploy-ai-live-deploy unless the .drv is already in the cache.  This
+    # timer direct-mode-evals every flake output at main tip (which writes
+    # .drv content into a scratch store) and imports new .drv files into the
+    # root store via `nix copy --to daemon` (builder cannot write /nix/store
+    # directly, but the daemon can).  Serial + memory-capped: this VM has 8 GB.
+    systemd.services.nix-drv-publish = {
+      description = "Direct-mode eval to publish eval-born .drvs to the nix cache";
+      serviceConfig = {
+        type = "oneshot";
+        user = "builder";
+      };
+      script = ''
+        set -u
+        REPO=/var/lib/nix-drv-publish/nixflakes
+        mkdir -p /var/lib/nix-drv-publish
+        if [ ! -d "$REPO/.git" ]; then
+          git clone https://git.pleunetowne.com/mitchpleune/nixflakes "$REPO"
+        else
+          git -C "$REPO" fetch origin main
+          git -C "$REPO" checkout main
+          git -C "$REPO" reset --hard origin/main
+        fi
+        PUBLISH_STORE=/var/lib/nix-drv-publish/store \
+          bash "$REPO/scripts/publish-eval-drvs.sh" "$REPO"
+      '';
+    };
+    systemd.timers.nix-drv-publish = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "15m";
+        OnUnitActiveSec = "6h";
+      };
+    };
+
     system.stateVersion = "25.05";
   };
 }

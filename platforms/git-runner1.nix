@@ -195,6 +195,23 @@
     };
   };
 
+  # The incus/LXC host provisions a global drop-in
+  # (/run/systemd/system/service.d/zzz-lxc-service.conf) whose empty
+  # `LoadCredential=` CLEARs the LoadCredential=*** the gitea-actions-runner
+  # module generates for tokenFile, so the registration ExecStartPre fails with
+  # "$CREDENTIALS_DIRECTORY/token: No such file" and both runners crash-loop.
+  # Re-assert the credential per-unit; per-unit .d drop-ins are sorted after
+  # global service.d ones, so zzzz- wins. Without this, any re-activation
+  # (including deploy-git-runner1 itself) takes the CI runners down.
+  systemd.units."gitea-runner-nix.service.d/zzzz-restore-credential.conf".text = ''
+    [Service]
+    LoadCredential=*** ${config.age.secrets."forgejo_runner.token".path}
+  '';
+  systemd.units."gitea-runner-default.service.d/zzzz-restore-credential.conf".text = ''
+    [Service]
+    LoadCredential=*** ${config.age.secrets."forgejo_runner.token".path}
+  '';
+
   # nix-serve used to run here and nix.pleunetowne.com pointed at it, i.e. the
   # CI builder substituted from itself. The signed binary cache now lives on
   # buildvm (platforms/buildvm.nix); nix.pleunetowne.com should forward there.
