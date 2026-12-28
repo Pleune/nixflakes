@@ -195,6 +195,16 @@
     };
   };
 
+  # The runner process clones action repos (actions/checkout) with `git`
+  # itself, using the unit's PATH.  NixOS's default service PATH is the
+  # minimal coreutils/findutils/grep/sed/systemd list, which lacks git —
+  # runs then die with `exec: "git": executable file not found in $PATH` at
+  # the checkout step.  Extend (not replace) the default unit path.
+  systemd.services."gitea-runner-nix".path =
+    config.systemd.services."gitea-runner-nix".path ++ [ pkgs.git ];
+  systemd.services."gitea-runner-default".path =
+    config.systemd.services."gitea-runner-default".path ++ [ pkgs.git ];
+
   # The incus/LXC host provisions a global drop-in
   # (/run/systemd/system/service.d/zzz-lxc-service.conf) whose empty
   # `LoadCredential=` CLEARs the LoadCredential=*** the gitea-actions-runner
