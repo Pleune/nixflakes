@@ -155,7 +155,12 @@ let
         # Baseline tree for submit diffs: the flake's own tree, copied to the store
         # during evaluation (allowed in pure mode).  The switch tail overwrites the
         # record files with the actual built toplevel and git commit anyway.
-        deployedSource = deployedSrc;
+        # deployedSrc is a runCommand output whose string context names its own .drv;
+        # embedding it as a config VALUE makes derivation-creation ensurePath that .drv, which
+        # no cache serves -> "is not a valid store path" in daemon-mode check.  The value is
+        # pure data (the tree is already a real dependency via the module/build inputs), so
+        # drop the context.
+        deployedSource = builtins.unsafeDiscardStringContext deployedSrc;
         deployedCommit = "live-deploy-1";
         publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP0000000000000000000000000000000000000000 live-deploy-test";
         submit.enable = true;
@@ -177,7 +182,7 @@ let
   # 0.03s against the host and near-zero through virtiofs.
   miniLock = pkgs.runCommand "mini-lock" {} ''
     cat > $out <<EOF
-{"nodes":{"root":{"inputs":{"nixpkgs":"nixpkgs"}},"nixpkgs":{"locked":{"lastModified":1790000000,"narHash":"${nixpkgsRefHash}","path":"/nix/store/${nixpkgsStoreName}","type":"path"},"original":{"path":"${pkgs.path}","type":"path"}}},"root":"root","version":7}
+{"nodes":{"root":{"inputs":{"nixpkgs":"nixpkgs"}},"nixpkgs":{"locked":{"lastModified":1790000000,"narHash":"${nixpkgsRefHash}","path":"/nix/store/${nixpkgsStoreName}","type":"path"},"original":{"path":"${builtins.unsafeDiscardStringContext pkgs.path}","type":"path"}}},"root":"root","version":7}
 EOF
   '';
   miniTree = pkgs.runCommand "mini-tree" {} ''
@@ -211,6 +216,8 @@ EOF
       ];
     };
     specialArgs = { deployedSrc = miniTree; };
+    # Module paths KEEP their string context: pure eval only accepts store paths that came
+    # from a context-carrying string.  Only the config VALUE embedded at :158 was context-dropped.
     modules =
       [ (miniTree + "/system.nix") (pkgs.path + "/nixos/modules/testing/test-instrumentation.nix") ];
   };
