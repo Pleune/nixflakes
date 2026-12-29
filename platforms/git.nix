@@ -25,6 +25,12 @@ let
     <a href="/${honeypotToken}/" class="tw-hidden">Guestbook</a>
     <a href="/cgi-bin/guestbook.pl" class="tw-hidden">Visitor log</a>
   '';
+
+  # Anubis cannot terminate TLS itself (its listener is plain HTTP only), so
+  # nginx holds the public port 3000 — the same port OPNsense's HAProxy
+  # forwarder already targets, so the forwarder config does not change.
+  anubisPort = 8923;
+  forgejoPort = 3001;
 in
 {
   imports = [
@@ -38,7 +44,7 @@ in
   };
 
   environment.systemPackages = with pkgs; [ vim ];
-  networking.firewall.allowedTCPPorts = [ config.services.forgejo.settings.server.HTTP_PORT ];
+  networking.firewall.allowedTCPPorts = [ config.services.nginx.defaultSSLListenPort ];
 
   networking = {
     dhcpcd.enable = false;
@@ -66,6 +72,9 @@ in
   };
 
   nixflakes.agenix.enable = true;
+  # The cert/key used to be read by Forgejo's own TLS listener; nginx
+  # terminates TLS now. The nginx master process runs as root, so it can read
+  # secrets owned by the Forgejo user.
   age.secrets."PT-Git.key" = {
     file = "${private.secrets}/PT-Git.key";
     owner = config.services.forgejo.user;
@@ -90,10 +99,12 @@ in
       server = {
         DOMAIN = "git.pleunetowne.com";
         ROOT_URL = "https://git.pleunetowne.com";
-        PROTOCOL = "https";
+        # Plain HTTP bound to loopback: nginx (:3000, TLS) fronts it through
+        # the anubis PoW gate, so the firewall never exposes Forgejo itself.
+        PROTOCOL = "http";
+        HTTP_ADDR = "127.0.0.1";
+        HTTP_PORT = forgejoPort;
         SSH_PORT = 2223;
-        KEY_FILE = config.age.secrets."PT-Git.key".path;
-        CERT_FILE = config.age.secrets."PT-Git.crt".path;
       };
       mailer = {
         ENABLED = true;
@@ -135,6 +146,120 @@ in
     };
     lfs.enable = true;
     package = pkgs.forgejo;
+  };
+
+  # Anubis proof-of-work gate (https://anubis.techaro.lol) between the public
+  # edge and Forgejo. Topology inside the container:
+  #
+  #   OPNsense HAProxy (SNI forward) -> nginx :3000 (TLS, PT-Git cert)
+  #       -> anubis 127.0.0.1:${toString anubisPort} (PoW challenge)
+  #           -> forgejo 127.0.0.1:${toString forgejoPort} (plain HTTP)
+  #
+  # Fail-open: if anubis dies or wedges, nginx's backup upstream talks to
+  # Forgejo directly, so the gate can never take the site down by itself.
+  services.nginx = {
+    enable = true;
+    # Keep the forward-facing port identical (HAProxy forwards
+    # git.pleunetowne.com:3000 by SNI today); onlySSL means no plain HTTP
+    # listener.
+    defaultSSLListenPort = 3000;
+    recommendedProxySettings = true;
+    commonHttpConfig = ''
+      upstream forgejo_gate {
+        server 127.0.0.1:${toString anubisPort} max_fails=3 fail_timeout=30s;
+        server 127.0.0.1:${toString forgejoPort} backup;
+      }
+    '';
+    virtualHosts."git.pleunetowne.com" = {
+      onlySSL = true;
+      sslCertificate = config.age.secrets."PT-Git.crt".path;
+      sslCertificateKey = config.age.secrets."PT-Git.key".path;
+      locations."/" = {
+        proxyPass = "http://forgejo_gate";
+        extraConfig = ''
+          # 60 MB LFS/upload payloads (FILE_MAX_SIZE / attachment.MAX_SIZE).
+          client_max_body_size 64M;
+          proxy_http_version 1.1;
+          proxy_buffering off;
+          proxy_read_timeout 300s;
+          proxy_send_timeout 300s;
+          proxy_set_header Connection "";
+        '';
+      };
+    };
+  };
+
+  services.anubis.instances.forgejo = {
+    enable = true;
+    settings = {
+      BIND = "127.0.0.1:${toString anubisPort}";
+      TARGET = "http://127.0.0.1:${toString forgejoPort}";
+      DIFFICULTY = "4";
+      SERVE_ROBOTS_TXT = "true";
+      # Anubis fetching the OG tags of every challenged page would make it
+      # render Forgejo pages itself; keep that off.
+      OG_PASSTHROUGH = "false";
+      WEBMASTER_EMAIL = "mitch@pleunetowne.com";
+    };
+
+    # Default bot rules stay on (import of meta/default-config.yaml); these
+    # rules are appended after them. Every ALLOW below is deliberate: PoW is
+    # for anonymous scrapers, not for machines we drive ourselves.
+    policy.extraBots = [
+      # Git smart-HTTP over HTTPS must never be challenged. Anubis >= 1.28
+      # ships a bundled clients/git.yaml ALLOW rule that requires
+      # Cache-Control/Pragma no-cache headers, which git only sends on the
+      # first request of a session — mid-session push/pull gets challenged
+      # (upstream issue #2068, still open). This is the settled replacement:
+      # git's protocol fingerprint (UA + Git-Protocol + endpoint path) is
+      # unmistakable. Note: requires git protocol v2 (git >= 2.26); clients
+      # pinned to protocol v0 fall through to the challenge.
+      {
+        name = "allow-git-smart-http";
+        action = "ALLOW";
+        expression = {
+          all = [
+            ''("git" in userAgent) || ("Git" in userAgent) || ("libgit" in userAgent) || ("go-git" in userAgent) || ("JGit" in userAgent)''
+            ''"Accept-Encoding" in headers && ("gzip" in headers["Accept-Encoding"])''
+            ''"Git-Protocol" in headers && headers["Git-Protocol"] == "version=2"''
+            ''path.endsWith("/info/refs") || path.endsWith("/git-upload-pack") || path.endsWith("/git-receive-pack") || path.endsWith("/git-upload-archive")''
+          ];
+        };
+      }
+      # LFS endpoints (/info/lfs/objects/batch, uploads) are not covered by
+      # the smart-HTTP path rule; git-lfs' UA alone is the fingerprint.
+      {
+        name = "allow-git-lfs";
+        user_agent_regex = "(?i)^git-lfs/";
+        action = "ALLOW";
+      }
+      # Actions runners register and poll over long-lived connections and
+      # cannot solve a PoW challenge.
+      {
+        name = "allow-runner-api";
+        action = "ALLOW";
+        expression = ''path.startsWith("/runner/api/")'';
+      }
+      # Anything presenting an Authorization header is authenticated (API
+      # tokens, basic auth for git-http): let it through untouched.
+      {
+        name = "allow-authenticated-requests";
+        action = "ALLOW";
+        expression = ''"Authorization" in headers'';
+      }
+      # OIDC/OAuth token exchanges happen server-to-server with a form POST
+      # and no browser to solve the challenge.
+      {
+        name = "allow-oauth-token";
+        action = "ALLOW";
+        expression = {
+          all = [
+            ''method == "POST"''
+            ''path == "/login/oauth/access_token"''
+          ];
+        };
+      }
+    ];
   };
 
   # Forgejo has no option for extra templates, and the upstream docs treat
