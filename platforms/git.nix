@@ -192,13 +192,19 @@ in
   services.anubis.instances.forgejo = {
     enable = true;
     settings = {
+      # The module defaults BIND_NETWORK/METRICS_BIND_NETWORK to "unix" (and
+      # METRICS_BIND to a /run/anubis socket path), whose assertion rejects a
+      # plain TCP BIND — pin both to tcp. Metrics stays loopback-only.
       BIND = "127.0.0.1:${toString anubisPort}";
+      BIND_NETWORK = "tcp";
+      METRICS_BIND = "127.0.0.1:8924";
+      METRICS_BIND_NETWORK = "tcp";
       TARGET = "http://127.0.0.1:${toString forgejoPort}";
-      DIFFICULTY = "4";
-      SERVE_ROBOTS_TXT = "true";
+      DIFFICULTY = 4;
+      SERVE_ROBOTS_TXT = true;
       # Anubis fetching the OG tags of every challenged page would make it
       # render Forgejo pages itself; keep that off.
-      OG_PASSTHROUGH = "false";
+      OG_PASSTHROUGH = false;
       WEBMASTER_EMAIL = "mitch@pleunetowne.com";
     };
 
