@@ -202,6 +202,10 @@ in
       METRICS_BIND_NETWORK = "tcp";
       TARGET = "http://127.0.0.1:${toString forgejoPort}";
       DIFFICULTY = 4;
+      # A solved challenge should not be good forever: scrapers that farm
+      # solved cookies re-pay the cost every 2 hours instead of once a week
+      # (upstream default is 7 days).
+      COOKIE_EXPIRATION_TIME = "2h";
       SERVE_ROBOTS_TXT = true;
       # Anubis fetching the OG tags of every challenged page would make it
       # render Forgejo pages itself; keep that off.
@@ -266,7 +270,56 @@ in
           ];
         };
       }
+      # Bot-ish tool UAs weigh heavy: memory-hard argon2id at the high
+      # threshold (see policy.settings.thresholds below) makes scraper farms
+      # pay real CPU+RAM per request. curl/wget are deliberately NOT here —
+      # health checks and ops tooling should stay cheap. A missing UA is
+      # already DENIED by the imported default rules (bot/no-user-agent).
+      {
+        name = "weigh-bot-user-agents";
+        user_agent_regex = "(?i:bot|crawler|spider|scraper|scrapy|headless|selenium|puppeteer|playwright|python-requests|okhttp|java/)";
+        action = "WEIGH";
+        weight.adjust = 20;
+      }
     ];
+
+    # Thresholds replace Anubis's built-in defaults. Without them a policy
+    # file that only defines `bots` falls back to `legacy-anubis-behaviour`
+    # (algorithm "fast", difficulty 4), which a bot solves in milliseconds —
+    # that was the whole "bots pass instantly" symptom (upstream issue #1153).
+    #
+    # First matching threshold wins. "fast" difficulty counts leading zero
+    # hex nibbles; wasm algorithms (argon2id) count leading zero BITS, and
+    # argon2id is memory-hard: brute-force farms pay RAM per hash, which is
+    # why it is preferred over sha256 (GPU solvers) and hashx here.
+    #   weight >= 20  bot-ish/empty UA       argon2id d6 = 64 mem-hard hashes
+    #   weight >  0   ordinary browser       argon2id d4 = 16 mem-hard hashes
+    #               (~1-5 s on a phone; upstream docs recommend 4 for humans)
+    # Unmatched (weight 0) traffic passes — allow rules above and the default
+    # good-crawler list handle robots/git/API/runner traffic before any weight
+    # is ever assigned.
+    policy.settings = {
+      thresholds = [
+        {
+          name = "bot-suspicion";
+          expression = "weight >= 20";
+          action = "CHALLENGE";
+          challenge = {
+            algorithm = "argon2id";
+            difficulty = 6;
+          };
+        }
+        {
+          name = "browser-challenge";
+          expression = "weight > 0";
+          action = "CHALLENGE";
+          challenge = {
+            algorithm = "argon2id";
+            difficulty = 4;
+          };
+        }
+      ];
+    };
   };
 
   # Forgejo has no option for extra templates, and the upstream docs treat

@@ -42,9 +42,38 @@ down by itself. Flip to fail-closed by deleting the backup line.
 - Any request with an `Authorization` header (API tokens, basic auth).
 - `POST /login/oauth/access_token` — server-to-server OIDC exchanges.
 
-Everything anonymous and browser-shaped hits the PoW challenge (difficulty
-4). To require proof for anonymous clones too, delete the smart-HTTP rule;
-to protect the API as well, delete the Authorization rule.
+Everything anonymous and browser-shaped hits the PoW challenge. To require
+proof for anonymous clones too, delete the smart-HTTP rule; to protect the
+API as well, delete the Authorization rule.
+
+## Bot hardening (thresholds + argon2id)
+
+Anubis ships *no* thresholds with our policy (`{bots} // policy.settings`),
+so without the `policy.settings.thresholds` block below it falls back to
+`DefaultThresholds` = `legacy-anubis-behaviour` (`weight > 0`, algorithm
+`fast`, difficulty = env `DIFFICULTY`). `fast` is a hex-nibble SHA-256 PoW
+solvable in milliseconds — headless scraper farms pass instantly (upstream
+issue #1153). That is why the thresholds are explicit here:
+
+- `bot-suspicion` (`weight >= 20`) → CHALLENGE `argon2id` difficulty 6.
+  Memory-hard: each solve costs real CPU **and RAM**, so a botnet scaling
+  out scales its own bill. ~2^6 expected hashes; seconds-to-tens-of-seconds
+  on desktop-class hardware (docs recommend argon2id 4 for humans / 6 for
+  bots).
+- `browser-challenge` (`weight > 0`) → CHALLENGE `argon2id` difficulty 4 —
+  a real browser on a phone solves in a few seconds.
+- Weight sources: default rules (`generic-browser` Mozilla/Opera +10, AI
+  crawler DENYs) plus `weigh-bot-user-agents` +20 for bot/crawler/scrapy/
+  headless/requests/okhttp/java-shaped UAs. curl/wget stay cheap for ops;
+  missing UA is DENIED by the default `bot/no-user-agent` rule.
+- `COOKIE_EXPIRATION_TIME=2h` (env flag `--cookie-expiration-time`): a
+  solved challenge buys 2 hours, not the default 7 days, so returning bots
+  pay repeatedly while humans re-solve rarely.
+
+Algorithm is policy-only (there is no CLI/env flag for it); `DIFFICULTY` in
+`settings` is just the fallback difficulty. Verify policy changes against
+the pinned anubis binary in a sandbox before deploying (startup compiles
+all CEL and fails activation otherwise).
 
 ## Ops notes
 
