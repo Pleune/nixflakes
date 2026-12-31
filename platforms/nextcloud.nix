@@ -134,7 +134,10 @@
   nixflakes.deploy = {
     enable = true;
     bootPin = false;                      # LXC container: no ESP to pin
-    healthUnits = [ "nextcloud" "nginx" ];
+    # The nextcloud module's running services are phpfpm-nextcloud + nginx; there is no
+    # unit named "nextcloud", and probing one would report "inactive" forever, which
+    # makes deployctl refuse every switch as hiding an existing break.
+    healthUnits = [ "phpfpm-nextcloud" "nginx" ];
   };
 
   system.stateVersion = "24.11"; # Did you read the comment?
