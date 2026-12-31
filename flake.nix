@@ -181,7 +181,7 @@
       in
       {
         flake = {
-          # cloakbrowser lives here rather than overlay.nix because deploy-ai's
+          # cloakbrowser lives here rather than overlay.nix because deployctl's
           # allowlist excludes top-level files; pkgs/ and flake.nix are allowed.
           overlays.default = final: prev:
             (import ./overlay.nix { inherit (inputs) jail-nix; } final prev)
@@ -206,7 +206,7 @@
                 );
               mk = name: makeSystem "x86_64-linux" name { };
 
-              # Snapshot of this flake's own source, kept in the ai system's roots.  deploy-ai
+              # Snapshot of this flake's own source, kept in the ai system's roots.  deployctl
               # diffs a candidate tree against it, which is how "what is deployed" is answerable
               # without a git repository on the host.  Nix copies the *tracked* files here, so
               # `.git`, untracked scratch (`state.json`, `.ralph/`) and gitignored paths are already
@@ -338,8 +338,8 @@
                 # the overlay would leak a python-heavy package into every package set.
                 hermes-agent = inputs.hermes-agent.packages.${system}.default;
 
-                # The only way the agent can activate ai; see modules/nixos/deploy-ai.
-                deploy-ai = pkgs.deploy-ai;
+                # The only way the agent can activate ai; see modules/nixos/deployctl.
+                deployctl = pkgs.deployctl;
               };
 
             legacyPackages = pkgs // {
@@ -370,7 +370,10 @@
                 strataModule = import ./modules/nixos/strata;
                 strataPkg = pkgs.strata;
               })
-              // (import ./modules/nixos/deploy-ai/tests {
+              // (import ./modules/nixos/deployctl/tests {
+                inherit pkgs inputs;
+              })
+              // (import ./modules/nixos/deploy/tests {
                 inherit pkgs inputs;
               })
               // (builtins.mapAttrs (name: cfg: cfg.config.system.build.toplevel)

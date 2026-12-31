@@ -45,7 +45,7 @@ let
           pkgs = import nixpkgs {
             system = "x86_64-linux";
             overlays = [
-              (final: prev: { deploy-ai = prev.callPackage ./vendor/deploy-ai { }; })
+              (final: prev: { deployctl = prev.callPackage ./vendor/deployctl { }; })
             ];
           };
         in {
@@ -66,7 +66,7 @@ let
     { pkgs, lib, deployedSrc, ... }:
     {
       imports = [
-        ./vendor/modules/nixos/deploy-ai/default.nix
+        ./vendor/modules/nixos/deployctl/default.nix
         ./vendor/modules/nixos/virtualisation/buildvm/default.nix
       ];
 
@@ -150,7 +150,7 @@ let
         serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${fakeApi}";
       };
 
-      nixflakes.deploy-ai = {
+      nixflakes.deployctl = {
         enable = true;
         # Baseline tree for submit diffs: the flake's own tree, copied to the store
         # during evaluation (allowed in pure mode).  The switch tail overwrites the
@@ -186,14 +186,14 @@ let
 EOF
   '';
   miniTree = pkgs.runCommand "mini-tree" {} ''
-    mkdir -p $out/vendor/modules/nixos/deploy-ai $out/vendor/modules/nixos/virtualisation/buildvm
+    mkdir -p $out/vendor/modules/nixos/deployctl $out/vendor/modules/nixos/virtualisation/buildvm
     cp ${miniFlake} $out/flake.nix
     cp ${miniLock} $out/flake.lock
     cp ${miniSystem} $out/system.nix
-    cp -r ${../../../../pkgs/deploy-ai} $out/vendor/deploy-ai
-    chmod -R u+w $out/vendor/deploy-ai
-    rm -rf $out/vendor/deploy-ai/__pycache__ $out/vendor/deploy-ai/tests
-    cp ${../default.nix} $out/vendor/modules/nixos/deploy-ai/default.nix
+    cp -r ${../../../../pkgs/deployctl} $out/vendor/deployctl
+    chmod -R u+w $out/vendor/deployctl
+    rm -rf $out/vendor/deployctl/__pycache__ $out/vendor/deployctl/tests
+    cp ${../default.nix} $out/vendor/modules/nixos/deployctl/default.nix
     # The candidate's deploy module needs only the buildvm *options* the policy digest reads;
     # the test-options stub supplies them without the real buildvm module's host machinery.
     cp ${./test-options.nix} $out/vendor/modules/nixos/virtualisation/buildvm/default.nix
@@ -212,7 +212,7 @@ EOF
     pkgs = import pkgs.path {
       system = "x86_64-linux";
       overlays = [
-        (final: prev: { deploy-ai = prev.callPackage (miniTree + /vendor/deploy-ai) { }; })
+        (final: prev: { deployctl = prev.callPackage (miniTree + /vendor/deployctl) { }; })
       ];
     };
     specialArgs = { deployedSrc = miniTree; };
@@ -231,7 +231,7 @@ EOF
   # from this host).
 in
 testers.nixosTest {
-  name = "deploy-ai-live-deploy";
+  name = "deployctl-live-deploy";
   globalTimeout = 3600;
 
   nodes.gate = { pkgs, ... }: {
@@ -284,8 +284,12 @@ testers.nixosTest {
     # A shared store shows every host path to the guest, but only additionalPaths closures are
     # registered in the guest's Nix DB -- registration is what makes the deploy build a cache
     # hit and lets the mini lock resolve `nixpkgs` to a registered path.
+    # Bare `pkgs.path`, not `"${pkgs.path}"`: an interpolated string carries the flake-input
+    # context as string content, which nix 2.35 realises into a nested `<hash>-<hash>-source`
+    # path absent from fresh stores ("is not valid" on clean runners).  As a plain path element
+    # it enters the test derivation's inputs normally and registers in the guest DB the same way.
     virtualisation.additionalPaths = [
-      "${pkgs.path}"
+      pkgs.path
       candidateCfg.config.system.build.toplevel
     ];
 
@@ -319,7 +323,7 @@ testers.nixosTest {
       serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${fakeApi}";
     };
 
-    nixflakes.deploy-ai = {
+    nixflakes.deployctl = {
       enable = true;
       deployedSource = miniBaseline;
       deployedCommit = "live-deploy-1";
@@ -340,7 +344,7 @@ testers.nixosTest {
   };
 
   testScript = ''
-    GATE = "/run/current-system/sw/bin/deploy-ai"
+    GATE = "/run/current-system/sw/bin/deployctl"
 
     # The store-share virtiofsd runs on the DRIVER host (spawned by the node's qemu run script
     # via run-virtiofsd-qemu) and inherits the build environment's ~40k fd limit.  With
@@ -406,7 +410,7 @@ testers.nixosTest {
         "mountpoint -q /boot || { systemctl status boot.mount --no-pager -l >&2; ls -l /dev/disk/by-label >&2; false; }")
 
     # No planted entries: the gate's only boot entry must come from the real installer that
-    # deploy-ai runs -- that path (link profile, `switch-to-configuration boot`) is exactly what
+    # deployctl runs -- that path (link profile, `switch-to-configuration boot`) is exactly what
     # failed on the real ai after the `--no-link` build, and planting entries hid it.
 
     # The candidate closure and the pinned nixpkgs source are registered in the guest's Nix DB
@@ -426,14 +430,14 @@ testers.nixosTest {
     # (An fdwatch nohup loop here was removed: same pitfall as the kmsg watcher -- the guest
     # has no `sleep`, so the loop busy-spun and starved the single-CPU VM, and backgrounding
     # from a guest command wedges the harness command channel.)
-    deploy_rc, deploy1 = gate.execute("timeout 1500 deploy-ai --repo /srv/mini --ref main 2>&1", timeout=1800)
+    deploy_rc, deploy1 = gate.execute("timeout 1500 deployctl --repo /srv/mini --ref main 2>&1", timeout=1800)
     # A real switch ends with `result: applied`; `result: ok` is only for --vet/--dry-run.
     if "result: applied" not in deploy1:
         # `gate.execute` stdout is captured, never echoed to the console, and the console runs
         # with `set -e` -- so dump everything through kmsg and let every step fail soft.
         diag = gate.succeed(
             "(echo DIAG_BEGIN;"
-            " echo BUILD_LOG_BEGIN; tail -60 /var/lib/deploy-ai/log/build.log 2>&1 || true; echo BUILD_LOG_END;"
+            " echo BUILD_LOG_BEGIN; tail -60 /var/lib/deployctl/log/build.log 2>&1 || true; echo BUILD_LOG_END;"
             " echo NET_BEGIN; ip addr 2>&1 | grep -E 'inet |eth' ; ip route 2>&1 | head -4 || true; echo NET_END;"
             " echo DNS_BEGIN; cat /etc/resolv.conf 2>&1 | grep -v '^#' | head -5; getent hosts cache.nixos.org || echo GETENT_FAIL;"
             " echo DNS_END;"
@@ -451,12 +455,12 @@ testers.nixosTest {
     assert _vfs["peak"] < 20000, "virtiofsd held %d fds at peak -- file handles are not in use" % _vfs["peak"]
     print("virtiofsd peak fds: %d" % _vfs["peak"])
     gate.succeed(
-        "test \"$(readlink -f /run/current-system)\" = \"$(cat /var/lib/deploy-ai/toplevel)\"")
+        "test \"$(readlink -f /run/current-system)\" = \"$(cat /var/lib/deployctl/toplevel)\"")
     gate.succeed(
-        "test \"$(cat /var/lib/deploy-ai/commit)\" = \"$(git -C /srv/mini rev-parse HEAD)\"")
+        "test \"$(cat /var/lib/deployctl/commit)\" = \"$(git -C /srv/mini rev-parse HEAD)\"")
     # The deployed-source record must be one clean store path: `deployedSource + "\n"` was
     # path concatenation in Nix and wrote a mangled path, so assert the shape, not just presence.
-    gate.succeed("grep -qxE '/nix/store/[a-z0-9]+-[^/ ]+' /etc/deploy-ai/deployed-source")
+    gate.succeed("grep -qxE '/nix/store/[a-z0-9]+-[^/ ]+' /etc/deployctl/deployed-source")
     # After the switch the driver's ssh keys are gone with the old system; commands continue
     # over the serial console, and PATH is minimal there.
     gate.succeed(GATE + " --status 2>&1 | grep 'runs the running generation' >/dev/null")
@@ -492,7 +496,7 @@ testers.nixosTest {
     gate.succeed("cd /srv/mini && sed -i 's/gen-1/gen-2/' system.nix && git diff > /tmp/v2.patch")
     gate.succeed("timeout 1500 " + GATE + " --submit < /tmp/v2.patch 2>&1", timeout=1800)
     gate.succeed("grep -q gen-2 /etc/deploy-marker")
-    r2 = gate.succeed("cat /var/lib/deploy-ai/commit").strip()
+    r2 = gate.succeed("cat /var/lib/deployctl/commit").strip()
     # Commit the v2 change in the repo so the working tree matches the deployed tree: a
     # submitted patch must apply onto ai's baseline (the deployed tree), which is exactly
     # `git diff HEAD~1 HEAD` from here — like production's `deployed..main` series.
@@ -528,14 +532,14 @@ testers.nixosTest {
         raise Exception("v3 failed without taking the rollback path:\n" + out3)
     gate.succeed("grep -q gen-2 /etc/deploy-marker")
     gate.succeed(
-        "test \"$(readlink -f /run/current-system)\" = \"$(cat /var/lib/deploy-ai/toplevel)\"")
-    gate.succeed("test \"$(cat /var/lib/deploy-ai/commit)\" = \"" + r2 + "\"")
+        "test \"$(readlink -f /run/current-system)\" = \"$(cat /var/lib/deployctl/toplevel)\"")
+    gate.succeed("test \"$(cat /var/lib/deployctl/commit)\" = \"" + r2 + "\"")
     gate.succeed("systemctl is-active fake-api.service | grep -q active")
     # Boot pin after rollback: the disk-backed /boot survives switch activations, so the loader
     # default must now name the entry of what is live again -- the rolled-back generation.
     gate.succeed(
         "load=$(grep '^default ' /boot/loader/loader.conf | cut -d' ' -f2)"
-        " && grep -qF \"init=$(cat /var/lib/deploy-ai/toplevel)/init\""
+        " && grep -qF \"init=$(cat /var/lib/deployctl/toplevel)/init\""
         " /boot/loader/entries/$load")
     gate.succeed(GATE + " --status 2>&1 | grep 'none armed' >/dev/null")
 
@@ -550,10 +554,10 @@ testers.nixosTest {
     rc4, out4 = gate.execute("timeout 300 " + GATE + " --submit < /tmp/v4.patch 2>&1", timeout=400)
     if rc4 == 0:
         raise Exception("v4 submit unexpectedly succeeded:\n" + out4)
-    if "outside the deploy-ai allowlist" not in out4 or "result: refused" not in out4:
+    if "outside the deployctl allowlist" not in out4 or "result: refused" not in out4:
         raise Exception("v4 refused for the wrong reason:\n" + out4)
     gate.succeed("grep -q gen-2 /etc/deploy-marker")
-    gate.succeed("test \"$(cat /var/lib/deploy-ai/commit)\" = \"" + r2 + "\"")
+    gate.succeed("test \"$(cat /var/lib/deployctl/commit)\" = \"" + r2 + "\"")
     gate.succeed(GATE + " --status 2>&1 | grep 'none armed' >/dev/null")
   '';
 }

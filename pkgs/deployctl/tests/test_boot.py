@@ -14,8 +14,8 @@ from support import World, refusal
 
 class TestBootRoad(World):
     def setup_method(self):
-        super().setup_method(DEPLOY_AI_ALLOWLIST="platforms/\n",
-                             DEPLOY_AI_POLICY_FILE="abc123")
+        super().setup_method(DEPLOYCTL_ALLOWLIST="platforms/\n",
+                             DEPLOYCTL_POLICY_FILE="abc123")
 
     def test_confirm_boot_points_the_next_boot_at_what_is_running(self):
         self.boot_installs = False            # an entry already names the running generation
@@ -56,6 +56,32 @@ class TestBootRoad(World):
         self.tool.confirm_boot()
         assert ("default nixos-old.conf" in Path(self.tool.boot_conf).read_text())
         assert (not var.exists())
+
+    def test_a_pin_clears_an_immutable_efi_variable(self):
+        # The kernel creates every efivarfs entry with FS_IMMUTABLE_FL, so on real hardware the
+        # plain unlink above gets EPERM and the pin warns instead of clearing.  Simulating that
+        # first-unlink EPERM drives the same path the real variable takes: clear the flag,
+        # unlink, and stay silent.
+        var = self.stale_efi_default("nixos-new.conf")
+        self.boot_installs = False
+        real_unlink = os.unlink
+        attempts = []
+
+        def immutable_unlink(path):
+            attempts.append(str(path))
+            if len(attempts) == 1:
+                raise PermissionError(1, "Operation not permitted", path)
+            real_unlink(path)
+
+        os.unlink = immutable_unlink
+        try:
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.tool.confirm_boot()
+        finally:
+            os.unlink = real_unlink
+        assert (not var.exists())
+        assert (err.getvalue() == "")
 
     def test_the_rollback_switches_back_to_the_recorded_previous_generation(self):
         Path(self.tool.state, "rollback-previous").write_text(self.gen_old + "\n")

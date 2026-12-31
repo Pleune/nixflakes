@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""deploy-ai — the only way anything changes ai's system.
+"""deployctl — the only way anything changes ai's system.
 
 Runs as root, normally through the forced-command account `deployer`, which the build VM's key is
 authorized for.
 
 Guards, in order: the deployed commit must be an ancestor of `--ref`, and the tree diff against the
-source of the running system must stay inside `nixflakes.deploy-ai.allowlist` (plus its denylist and
+source of the running system must stay inside `nixflakes.deployctl.allowlist` (plus its denylist and
 the policy digest, for a submitted patch).  After the switch a failed health probe rolls back,
 backed by a timed reboot guard.
 
@@ -25,10 +25,14 @@ reaches `git`/`ssh`/`nix`/`tar` as an argv list, so no shell parses any of them.
 
 import argparse
 import datetime
+import errno
+import fcntl
 import os
 import re
 import shlex
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -51,6 +55,13 @@ HEALTH_WAIT = 5
 # efivarfs as `<NAME>-<systemd GUID>`, and deleting the file is exactly `bootctl unset-default`.
 LOADER_DEFAULT_NAME = "LoaderEntryDefault"
 SYSTEMD_EFI_GUID = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+# The kernel sets FS_IMMUTABLE_FL on every efivarfs entry it creates, so a plain unlink of a
+# stale LoaderEntryDefault returns EPERM even for root; clearing the flag via FS_IOC_SETFLAGS is
+# what `chattr -i` does and what systemd's own unset-default does before deleting the variable.
+# The ioctl request codes are the asm-generic ones, and the flags word is a C `long`.
+FS_IOC_GETFLAGS = 0x80081901
+FS_IOC_SETFLAGS = 0x40081902
+FS_IMMUTABLE_FL = 0x00000010
 GUARD_MINUTES = 60
 DEFAULT_SUBMIT_MAX_BYTES = 262144
 
@@ -66,18 +77,26 @@ DIFF_EXCLUDES = [
     "nix-support",
 ]
 
-USAGE = """deploy-ai: build and switch ai from a commit in a git repository.
+USAGE = """deployctl: build and switch ai from a commit in a git repository.
 
-  deploy-ai --repo <url> --ref <rev>     build <rev> on ai and switch ai to it
-  deploy-ai --repo <url> --ref <rev> --dry-run
-  deploy-ai --repo <url> --list          refs visible in that repository
-  deploy-ai --status                     what is deployed now, and why
-  deploy-ai --submit                     vet a patch series on stdin and provision it immediately
-  deploy-ai --vet                        the same checks, nothing applied; prints the verdict
-  deploy-ai --submit --dry-run           vet and report, apply nothing
-  deploy-ai --confirm-boot               point the next boot at the running generation (after a manual switch)
-  deploy-ai --switch-toplevel <path> --sha <rev>
-      internal: the switch tail run by the transient unit `deploy-ai-switch` a real deploy arms
+  deployctl --repo <url> --ref <rev>     build <rev> on ai and switch ai to it
+  deployctl --repo <url> --ref <rev> --dry-run
+  deployctl --repo <url> --list          refs visible in that repository
+  deployctl --status                     what is deployed now, and why
+  deployctl --submit                     vet a patch series on stdin and provision it immediately
+  deployctl --vet                        the same checks, nothing applied; prints the verdict
+  deployctl --submit --dry-run           vet and report, apply nothing
+  deployctl --confirm-boot               point the next boot at the running generation (after a manual switch)
+  deployctl --switch-toplevel <path> --sha <rev>
+      internal: the switch tail run by the transient unit `deployctl-switch` a real deploy arms
+  deployctl --toplevel <path> --sha <rev>
+      on a fleet host: the closure is already here (CI `nix copy`ed it from the buildvm cache);
+      pin the running generation, switch, confirm health, and roll back if the new system is sick
+  deployctl --toplevel <path> --sha <rev> --allow-current-unhealthy
+      same, but the CURRENT system may start sick: the probe names a subsystem this switch
+      replaces; the post-switch confirmation still decides whether the switch stands
+  deployctl --rollback
+      on a fleet host: switch back to the generation the last deploy recorded and purge the bad one
 
 Every run ends with one machine-readable line: `result: ok` (nothing applied, or a status
 read), `result: applied` (a system switched), `result: refused` (a guard said no), or
@@ -86,10 +105,10 @@ patch; a failure names the step.
 
 <url> is any git URL root can read: the git host, or a repository on the VM
 (ssh://builder@127.0.0.1:2224/home/builder/nixflakes).  --repo is required for anything
-that fetches.  The build runs on ai, with --max-jobs taken from /etc/deploy-ai/build-max-jobs
+that fetches.  The build runs on ai, with --max-jobs taken from /etc/deployctl/build-max-jobs
 so it cannot take every core from the api server.
 
-/etc/deploy-ai/trusted-sources names `repo<TAB>ref` pairs (`nixflakes.deploy-ai.trustedSources`)
+/etc/deployctl/trusted-sources names `repo<TAB>ref` pairs (`nixflakes.deployctl.trustedSources`)
 that the operator reviews at merge time.  A --repo/--ref run whose commit is the current tip of a
 trusted branch is trusted content-wise: the allowlist and the descendant check are skipped because
 merging the branch was the review.  Every other run takes the full scope checks, and no route ever
@@ -97,7 +116,7 @@ skips the health probe, the rollback, or the reboot guard.
 
 --submit/--vet read a series from stdin, e.g.
 
-  git format-patch --stdout deployed..main | ssh deployer@10.0.2.2 'deploy-ai --submit'
+  git format-patch --stdout deployed..main | ssh deployer@10.0.2.2 'deployctl --submit'
 
 The patch is applied to the source of the running system, never to a tree the guest supplies.
 Every submission takes the switch path above, with the same rollback and health guards: a change to
@@ -108,36 +127,43 @@ from ai's tree.
 
 def die(message: str) -> "NoReturn":
     """A guard said no to the patch or to the invocation, so nothing was applied."""
-    print(f"deploy-ai: refusing: {message}", file=sys.stderr)
+    print(f"deployctl: refusing: {message}", file=sys.stderr)
     print("result: refused", file=sys.stderr)
     raise SystemExit(1)
 
 
 def fail(message: str) -> "NoReturn":
     """The patch passed the guards and something afterwards broke: a transfer, a build, a switch."""
-    print(f"deploy-ai: failed: {message}", file=sys.stderr)
+    print(f"deployctl: failed: {message}", file=sys.stderr)
     print("result: failed", file=sys.stderr)
     raise SystemExit(1)
 
 
-GATE_WRAPPER = "/run/current-system/sw/bin/deploy-ai"
+GATE_WRAPPER = "/run/current-system/sw/bin/deployctl"
 
 
-def gate_binary(argv0: str) -> str:
+def gate_binary(argv0: str, toplevel: str = "") -> str:
     """The path the transient switch unit uses to re-enter this gate.
 
-    It must be the executable wrapper installed in the system profile — the same entry point the
+    It must be an executable wrapper installed in a *system profile* — the same entry point the
     gate shell execs.  The gate's own store `.py` cannot be the unit's command: store Python files
     are mode 0444, and execve refuses files with no execute bit even for root, so systemd answers
     203/EXEC with `Permission denied`.  Over ssh `argv[0]` is often that `.py` (the wrapper runs
     `python3 <store path>`), and `shutil.which()` hands an absolute path straight back, so a bare
-    PATH lookup cannot be trusted to find something exec'able.  Fall back to PATH/argv0 only when
-    the wrapper is absent, and refuse rather than hand systemd a doomed path."""
+    PATH lookup cannot be trusted to find something exec'able.  On the *first* host-pull deploy to
+    a host still running a config without the wrapper, `/run/current-system` has none — but the
+    toplevel being deployed does, so try `<toplevel>/sw/bin/deployctl` next.  Fall back to
+    PATH/argv0 only when both are absent, and refuse rather than hand systemd a doomed path."""
     if os.access(GATE_WRAPPER, os.X_OK):
         return GATE_WRAPPER
+    if toplevel:
+        candidate = os.path.join(toplevel, "sw", "bin", "deployctl")
+        if os.access(candidate, os.X_OK):
+            return candidate
     resolved = shutil.which(argv0) or os.path.realpath(argv0)
     if not os.access(resolved, os.X_OK):
-        die(f"the switch unit needs an executable deploy-ai: neither {GATE_WRAPPER} nor "
+        die(f"the switch unit needs an executable deployctl: neither {GATE_WRAPPER} nor "
+            f"{toplevel + '/sw/bin/deployctl' if toplevel else 'the deployed toplevel'} nor "
             f"{resolved} can be exec'd")
     return resolved
 
@@ -168,7 +194,7 @@ def read_first_line(path: str) -> str:
 
 
 def path_list_file(path: str) -> list[str]:
-    """Entries of a `/etc/deploy-ai/*` list file: blank and `#` lines are comments."""
+    """Entries of a `/etc/deployctl/*` list file: blank and `#` lines are comments."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             return [
@@ -218,7 +244,7 @@ def canonical_repo(url: str) -> str:
     return f"{host}/{path}"
 
 
-class DeployAI:
+class DeployCtl:
     """One invocation.  Every path is overridable so the unit tests can exercise the guards as an
     unprivileged user; the defaults are what the NixOS module installs."""
 
@@ -226,15 +252,15 @@ class DeployAI:
         env = os.environ if env is None else env
         get = env.get
 
-        self.state = get("DEPLOY_AI_STATE", "/var/lib/deploy-ai")
-        self.allowlist_file = get("DEPLOY_AI_ALLOWLIST", "/etc/deploy-ai/allowlist")
+        self.state = get("DEPLOYCTL_STATE", "/var/lib/deployctl")
+        self.allowlist_file = get("DEPLOYCTL_ALLOWLIST", "/etc/deployctl/allowlist")
         self.mirror = os.path.join(self.state, "repo")
 
-        self.baseline_file = get("DEPLOY_AI_BASELINE_FILE", "/etc/deploy-ai/deployed-source")
-        self.baseline_commit_file = get("DEPLOY_AI_BASELINE_COMMIT", "/etc/deploy-ai/deployed-commit")
+        self.baseline_file = get("DEPLOYCTL_BASELINE_FILE", "/etc/deployctl/deployed-source")
+        self.baseline_commit_file = get("DEPLOYCTL_BASELINE_COMMIT", "/etc/deployctl/deployed-commit")
         # A recorded baseline is a store path copied into /etc by the module; the first line of that
         # file names the source it was built from.
-        self.baseline = get("DEPLOY_AI_BASELINE") or read_first_line(self.baseline_file)
+        self.baseline = get("DEPLOYCTL_BASELINE") or read_first_line(self.baseline_file)
         self.baseline = self.baseline or self.baseline_file
         # A gate deploy replaces what ai runs, but `deployed-source` was written by the module at
         # build time and never moves: patches rebased onto the deployed commit would otherwise
@@ -247,9 +273,9 @@ class DeployAI:
         # host-side login keypair generated by buildvm-install and authorized in the guest, never the
         # guest's own outbound key: that one authenticates the guest toward the git host, and offering
         # it inbound is the wrong direction.
-        self.build_key_file = get("DEPLOY_AI_BUILD_KEY_FILE", "/etc/deploy-ai/build-key")
-        self.build_key = get("DEPLOY_AI_BUILD_KEY") or read_first_line(self.build_key_file)
-        self.build_key = self.build_key or "/var/lib/buildvm/keys/deploy-ai/id_ed25519"
+        self.build_key_file = get("DEPLOYCTL_BUILD_KEY_FILE", "/etc/deployctl/build-key")
+        self.build_key = get("DEPLOYCTL_BUILD_KEY") or read_first_line(self.build_key_file)
+        self.build_key = self.build_key or "/var/lib/buildvm/keys/deployctl/id_ed25519"
 
         self.recorded_commit = "/home/builder/deployed-commit"
 
@@ -257,26 +283,26 @@ class DeployAI:
         # running generation before switching and to the new one only once health passes, so a
         # reboot between those two points rolls back by itself — no pending file to strand and
         # nothing for anyone to remember to delete.
-        self.boot_conf = get("DEPLOY_AI_BOOT_CONF", "/boot/loader/loader.conf")
-        self.boot_entries = get("DEPLOY_AI_BOOT_ENTRIES", "/boot/loader/entries")
+        self.boot_conf = get("DEPLOYCTL_BOOT_CONF", "/boot/loader/loader.conf")
+        self.boot_entries = get("DEPLOYCTL_BOOT_ENTRIES", "/boot/loader/entries")
         # The pin must clear the LoaderEntryDefault variable as well: it outranks loader.conf,
         # and a stale one from any earlier bootctl-style pin silently overrides every deploy
         # (Dec 2026: pinned deploys reported success while each reboot obeyed the variable).
-        self.efi_vars = get("DEPLOY_AI_EFI_VARS", "/sys/firmware/efi/efivars")
-        self.system_profile = get("DEPLOY_AI_SYSTEM_PROFILE", "/nix/var/nix/profiles/system")
+        self.efi_vars = get("DEPLOYCTL_EFI_VARS", "/sys/firmware/efi/efivars")
+        self.system_profile = get("DEPLOYCTL_SYSTEM_PROFILE", "/nix/var/nix/profiles/system")
 
         # logind's schedule file is the authoritative record of a pending timed reboot: the
         # transient-timer property `systemctl show` reports can read empty while the reboot is
         # still scheduled, so both the guard status and its cancel check this file.
-        self.shutdown_schedule = get("DEPLOY_AI_SHUTDOWN_SCHEDULE", "/run/systemd/shutdown/scheduled")
+        self.shutdown_schedule = get("DEPLOYCTL_SHUTDOWN_SCHEDULE", "/run/systemd/shutdown/scheduled")
 
         # How much of the machine a build here may take, published by the module so this package
         # names no ai-specific value.
-        self.max_jobs_file = get("DEPLOY_AI_MAX_JOBS", "/etc/deploy-ai/build-max-jobs")
+        self.max_jobs_file = get("DEPLOYCTL_MAX_JOBS", "/etc/deployctl/build-max-jobs")
         self.max_jobs = read_first_line(self.max_jobs_file) or str(DEFAULT_MAX_JOBS)
 
-        self.submit_max_bytes_file = get("DEPLOY_AI_SUBMIT_MAX_BYTES_FILE", "/etc/deploy-ai/submit-max-bytes")
-        max_bytes = get("DEPLOY_AI_SUBMIT_MAX_BYTES") or read_first_line(self.submit_max_bytes_file)
+        self.submit_max_bytes_file = get("DEPLOYCTL_SUBMIT_MAX_BYTES_FILE", "/etc/deployctl/submit-max-bytes")
+        max_bytes = get("DEPLOYCTL_SUBMIT_MAX_BYTES") or read_first_line(self.submit_max_bytes_file)
         # Only a host with no file at all falls back here; an uncapped read from the guest is not an
         # option, so the value is checked where it is used rather than defaulted to "unbounded".
         self.submit_max_bytes_raw = max_bytes or str(DEFAULT_SUBMIT_MAX_BYTES)
@@ -287,24 +313,51 @@ class DeployAI:
         # route at all, so the old probe returned 404 and read as a dead api.  Both values go into
         # the policy digest, so a submitted patch cannot aim the probe at something that always
         # answers 200.
-        self.health_units_file = get("DEPLOY_AI_HEALTH_UNITS", "/etc/deploy-ai/health-units")
-        self.health_url_file = get("DEPLOY_AI_HEALTH_URL", "/etc/deploy-ai/health-url")
+        self.health_units_file = get("DEPLOYCTL_HEALTH_UNITS", "/etc/deployctl/health-units")
+        self.health_url_file = get("DEPLOYCTL_HEALTH_URL", "/etc/deployctl/health-url")
+        # A host with no HTTP endpoint publishes a command instead (exit 0 = healthy); it is the
+        # probe for plain boxes the deploy module installs on fleet hosts.
+        self.health_cmd_file = get("DEPLOYCTL_HEALTH_CMD", "/etc/deployctl/health-cmd")
+        minutes = get("DEPLOYCTL_GUARD_MINUTES") or read_first_line(get("DEPLOYCTL_GUARD_MINUTES_FILE", "/etc/deployctl/guard-minutes"))
+        try:
+            self.guard_minutes = int(minutes)
+        except ValueError:
+            self.guard_minutes = GUARD_MINUTES
+        # Boot pin on/off: absent means pinned (ai's behaviour today); the deploy module writes
+        # `false` on hosts whose next boot is not ours to choose (LXC containers, no ESP).
+        self.boot_pin_file = get("DEPLOYCTL_BOOT_PIN", "/etc/deployctl/boot-pin")
+        retries = get("DEPLOYCTL_HEALTH_RETRIES") or read_first_line(get("DEPLOYCTL_HEALTH_RETRIES_FILE", "/etc/deployctl/health-retries"))
+        wait = get("DEPLOYCTL_HEALTH_WAIT") or read_first_line(get("DEPLOYCTL_HEALTH_WAIT_FILE", "/etc/deployctl/health-wait"))
+        try:
+            self.health_retries = max(1, int(retries))
+        except ValueError:
+            self.health_retries = HEALTH_RETRIES
+        try:
+            self.health_wait = max(0, int(wait))
+        except ValueError:
+            self.health_wait = HEALTH_WAIT
 
-        self.deny_file = get("DEPLOY_AI_DENY_FILE", "/etc/deploy-ai/denylist")
-        self.policy_file = get("DEPLOY_AI_POLICY_FILE", "/etc/deploy-ai/policy-digest")
+        self.deny_file = get("DEPLOYCTL_DENY_FILE", "/etc/deployctl/denylist")
+        self.policy_file = get("DEPLOYCTL_POLICY_FILE", "/etc/deployctl/policy-digest")
         # Repo+branch pairs the operator reviews at merge time, published by the module.  The
         # trust file belongs to the running system and is inside the policy digest, so neither a
         # candidate tree nor a submitted patch can vouch for itself.
-        self.trusted_file = get("DEPLOY_AI_TRUSTED_SOURCES", "/etc/deploy-ai/trusted-sources")
-        self.inbox = get("DEPLOY_AI_INBOX", os.path.join(self.state, "inbox"))
+        self.trusted_file = get("DEPLOYCTL_TRUSTED_SOURCES", "/etc/deployctl/trusted-sources")
+        self.inbox = get("DEPLOYCTL_INBOX", os.path.join(self.state, "inbox"))
         self.patch_size = 0
         self.submit_cap = 0
 
         self.repo = ""
         self.ref = ""
         self.dry_run = False
+        # The explicit waiver for the pre-switch health gate: the operator vouches that the
+        # break the probe reports is what this very switch replaces.  Set from --allow-current-unhealthy.
+        self.allow_current_unhealthy = False
         self.sha = ""
         self.toplevel = ""
+        # True for a host-local switch (`--toplevel`): the gate's ai legs (guest ssh, qemu
+        # restart, source records) are off, and `need()` relaxes to a local root check.
+        self.local_mode = False
 
     # ------------------------------------------------------------------ plumbing
 
@@ -312,7 +365,28 @@ class DeployAI:
         if os.geteuid() != 0:
             die("must run as root (the deployer account reaches it with sudo)")
         if not os.access(self.allowlist_file, os.R_OK):
-            die(f"{self.allowlist_file} is missing; enable nixflakes.deploy-ai on ai first")
+            die(f"{self.allowlist_file} is missing; enable nixflakes.deployctl on ai first")
+
+    def local_need(self) -> None:
+        """A host-local switch is driven by CI over root ssh, not by the gate: the allowlist is
+        ai's contract, so local mode demands root and the published health probe instead.  The
+        closure arrives already copied — nothing here fetches or builds."""
+        if os.geteuid() != 0:
+            die("must run as root")
+        if not any(os.access(f, os.R_OK) for f in
+                   (self.health_units_file, self.health_url_file, self.health_cmd_file)):
+            die(f"no health probe published; enable nixflakes.deploy on this host "
+                f"({self.health_units_file}, {self.health_url_file} and {self.health_cmd_file} are missing)")
+
+    def boot_pin_enabled(self) -> bool:
+        raw = read_first_line(self.boot_pin_file).strip().lower()
+        if raw in ("", "true", "1", "yes"):
+            return True
+        if raw in ("false", "0", "no"):
+            return False
+        print(f"deployctl: warning: {self.boot_pin_file} says '{raw}'; treating the boot pin as enabled",
+              file=sys.stderr)
+        return True
 
     def run(self, argv, *, stdin=None, capture=False, timeout=None, env=None, cwd=None):
         """Run argv without a shell.  `stdin` is bytes or an open pipe (for `tar | tar`), and
@@ -379,7 +453,7 @@ class DeployAI:
             except FileExistsError:
                 holder = self.lock_holder(lock)
                 if holder:
-                    die(f"another deploy-ai is running (pid {holder}); wait for it")
+                    die(f"another deployctl is running (pid {holder}); wait for it")
                 # A directory that outlived its holder means the previous gate died between
                 # acquire and release — activation severing the ssh session mid-deploy is exactly
                 # that — so without reclaiming it every later deploy refuses until someone root-
@@ -394,7 +468,7 @@ class DeployAI:
         self.lock = lock
 
     def lock_holder(self, lock: str) -> str:
-        """The pid of a live deploy-ai holding the lock, or '' when no holder is alive."""
+        """The pid of a live deployctl holding the lock, or '' when no holder is alive."""
         try:
             with open(os.path.join(lock, "pid"), encoding="utf-8") as handle:
                 pid = handle.readline().strip()
@@ -407,7 +481,7 @@ class DeployAI:
                 cmdline = handle.read().replace(b"\0", b" ").decode(errors="replace")
         except OSError:
             return ""
-        return pid if "deploy-ai" in cmdline else ""
+        return pid if "deployctl" in cmdline else ""
 
     def release_lock(self) -> None:
         try:
@@ -442,10 +516,10 @@ class DeployAI:
         return f"nothing under {directory} is allowed"
 
     def refuse_scope(self, path: str) -> None:
-        print(f"deploy-ai: refusing: '{path}' is outside the deploy-ai allowlist.", file=sys.stderr)
+        print(f"deployctl: refusing: '{path}' is outside the deployctl allowlist.", file=sys.stderr)
         print(f"  nearest dir: {self.nearest_dir(path)}",
               file=sys.stderr)
-        print(f"  move the change there, or ask the operator to widen nixflakes.deploy-ai.allowlist.",
+        print(f"  move the change there, or ask the operator to widen nixflakes.deployctl.allowlist.",
               file=sys.stderr)
         print(f"  {' '.join(self.allowlist())} is what is allowed.", file=sys.stderr)
         print("result: refused", file=sys.stderr)
@@ -463,7 +537,7 @@ class DeployAI:
         # commit the snapshot came from, since the uncommitted part is caught by the content diff.
         if base.endswith("-dirty"):
             base = base[: -len("-dirty")]
-            print(f"deploy-ai: note: the recorded baseline was a dirty tree; checking against {base}",
+            print(f"deployctl: note: the recorded baseline was a dirty tree; checking against {base}",
                   file=sys.stderr)
         if not base:
             die(f"no baseline commit recorded; ask the operator to deploy {AI} once out-of-band")
@@ -489,7 +563,7 @@ class DeployAI:
             shutil.rmtree(dest, ignore_errors=True)
             os.replace(tmp, dest)
         except OSError as error:
-            print(f"deploy-ai: warning: could not cache the deployed tree in {dest}: {error}",
+            print(f"deployctl: warning: could not cache the deployed tree in {dest}: {error}",
                   file=sys.stderr)
 
     def changed_paths(self, candidate: str) -> list[str]:
@@ -525,7 +599,7 @@ class DeployAI:
         return path
 
     def trusted_sources(self) -> list[tuple[str, str]]:
-        """`/etc/deploy-ai/trusted-sources`: `<repo>\t<ref>` lines naming repo+branch pairs the
+        """`/etc/deployctl/trusted-sources`: `<repo>\t<ref>` lines naming repo+branch pairs the
         operator reviews at merge time.  Read from the running system, so a candidate cannot
         vouch for itself, and inside `policyDigest`, so a submitted patch cannot widen the trust
         it is vetted against.
@@ -571,16 +645,16 @@ class DeployAI:
         if not self.mirror_has(base):
             fallback = read_first_line(self.baseline_commit_file)
             if self.mirror_has(fallback):
-                print(f"deploy-ai: note: {base} is not in {self.repo}; checking history against "
+                print(f"deployctl: note: {base} is not in {self.repo}; checking history against "
                       f"{fallback} instead", file=sys.stderr)
                 base = fallback
             else:
-                print(f"deploy-ai: warning: neither {base} nor {fallback or 'a recorded flake commit'} "
+                print(f"deployctl: warning: neither {base} nor {fallback or 'a recorded flake commit'} "
                       f"is in {self.repo}; the descendant check is skipped", file=sys.stderr)
                 return
         if self.run(["git", "--git-dir", self.mirror, "merge-base", "--is-ancestor", base, self.sha]).returncode != 0:
             if trusted:
-                print(f"deploy-ai: note: {self.sha} is the tip of a trusted branch; the descendant "
+                print(f"deployctl: note: {self.sha} is the tip of a trusted branch; the descendant "
                       f"check against {base} is skipped -- merging was the review", file=sys.stderr)
                 return
             die(f"{self.sha} does not have the deployed commit {base} in its history; rebase onto it, "
@@ -593,7 +667,7 @@ class DeployAI:
     def check_scope(self, candidate: str) -> None:
         if not os.path.isdir(self.effective_base()):
             die(f"{self.effective_base()} is missing; the running system was built without "
-                f"nixflakes.deploy-ai.deployedSource")
+                f"nixflakes.deployctl.deployedSource")
         entries = self.allowlist()
         for path in self.changed_paths(candidate):
             if not matches(path, entries):
@@ -602,7 +676,7 @@ class DeployAI:
     # ------------------------------------------------------------------ submit guards
 
     def refuse_deny(self, path: str) -> None:
-        print(f"deploy-ai: refusing: '{path}' is on the deploy-ai denylist.", file=sys.stderr)
+        print(f"deployctl: refusing: '{path}' is on the deployctl denylist.", file=sys.stderr)
         print("  it touches the deployment machinery itself, so the operator must apply that out-of-band.",
               file=sys.stderr)
         print(f"  {' '.join(path_list_file(self.deny_file))} are denied; "
@@ -614,7 +688,7 @@ class DeployAI:
     # change to itself.
     def check_deny(self, candidate: str) -> None:
         if not os.access(self.deny_file, os.R_OK):
-            die(f"{self.deny_file} is missing; enable nixflakes.deploy-ai on ai first")
+            die(f"{self.deny_file} is missing; enable nixflakes.deployctl on ai first")
         entries = path_list_file(self.deny_file)
         for path in self.changed_paths(candidate):
             if matches(path, entries):
@@ -626,7 +700,7 @@ class DeployAI:
     # what the gate enforces.  nix's own error stays on stderr.
     def policy_digest(self, tree: str) -> str:
         result = self.run(["nix", "eval", "--raw", "--accept-flake-config"]
-                          + [f"{tree}#nixosConfigurations.{AI}.config.nixflakes.deploy-ai.policyDigest"],
+                          + [f"{tree}#nixosConfigurations.{AI}.config.nixflakes.deployctl.policyDigest"],
                           capture=True, timeout=EVAL_TIMEOUT)
         return result.stdout.strip() if result.returncode == 0 else ""
 
@@ -636,7 +710,7 @@ class DeployAI:
         if not want:
             die(f"cannot read {self.policy_file}")
         if not actual:
-            die(f"cannot evaluate nixflakes.deploy-ai.policyDigest of the submitted tree; nothing was applied")
+            die(f"cannot evaluate nixflakes.deployctl.policyDigest of the submitted tree; nothing was applied")
         if actual != want:
             die("the patch changes the deployment policy (allowlist, keys, users, sudoers); "
                 "the operator must apply that out-of-band")
@@ -659,9 +733,9 @@ class DeployAI:
     # threw the stderr away.  Name the file and the uid instead.
     def need_guest_key(self) -> None:
         if not self.build_key:
-            die(f"no key to ssh into the VM as {BUILDER}; set {self.build_key_file} or DEPLOY_AI_BUILD_KEY")
+            die(f"no key to ssh into the VM as {BUILDER}; set {self.build_key_file} or DEPLOYCTL_BUILD_KEY")
         if not os.access(self.build_key, os.R_OK):
-            die(f"{self.build_key} is not readable by uid {os.geteuid()}, the key deploy-ai sshes "
+            die(f"{self.build_key} is not readable by uid {os.geteuid()}, the key deployctl sshes "
                 f"into the VM with as {BUILDER}")
 
     def vm_ssh(self, command: str, *, timeout=None) -> subprocess.CompletedProcess:
@@ -674,7 +748,18 @@ class DeployAI:
     def build_on_ai(self, tree: str) -> None:
         os.makedirs(os.path.join(self.state, "log"), exist_ok=True)
         log = os.path.join(self.state, "log", "build.log")
-        print(f"deploy-ai: building nixosConfigurations.{AI} on ai…")
+        print(f"deployctl: building nixosConfigurations.{AI} on ai…")
+        # tools/chunk-build.py pre-builds the graph in segments: the dependency
+        # cone at full cores, then one invocation per heavy package with its own
+        # cores cap (a cc1plus peaks ~0.9 GiB, so full-core fan-out OOM-kills 8
+        # GiB builders; CUDA translation units are the heavy ones).  `--option
+        # cores` is runtime only, so this changes no derivation hashes — cache
+        # hit rate untouched.
+        cb = os.path.join(tree, "tools", "chunk-build.py")
+        installable = f"{tree}#nixosConfigurations.{AI}.config.system.build.toplevel"
+        if os.path.exists(cb):
+            self.run(["python3", cb, installable, "4", "12", "--run"],
+                     capture=True, timeout=BUILD_TIMEOUT)  # errors surface via the real build below
         argv = ["nix", "build", "--no-link", "--print-out-paths", "--accept-flake-config"]
         argv += ["--max-jobs", self.max_jobs]
         argv += [f"{tree}#nixosConfigurations.{AI}.config.system.build.toplevel"]
@@ -692,7 +777,7 @@ class DeployAI:
         self.toplevel = printed
 
     # What gets built and evaluated: the tree without the `.git` a reconstruction creates.
-    # `nixflakes.deploy-ai.deployedCommit` is `self.rev or self.dirtyRev`, so a tree carrying a
+    # `nixflakes.deployctl.deployedCommit` is `self.rev or self.dirtyRev`, so a tree carrying a
     # repository puts a commit into the running system that exists only in a directory deleted when the
     # deploy ends -- and provisioning hands that commit to the guest as what is live.  A tree with no
     # `.git` is a plain path flake with no `self.rev`, which is what `git archive` produces and
@@ -702,7 +787,7 @@ class DeployAI:
         stands, so the road that reconstructs nothing pays nothing for it."""
         if not os.path.isdir(os.path.join(tree, ".git")):
             return tree
-        dest = tempfile.mkdtemp(prefix="deploy-ai-build.")
+        dest = tempfile.mkdtemp(prefix="deployctl-build.")
         try:
             self.unpack_local_tar(tree, dest, exclude_git=True)
         except BaseException:
@@ -737,7 +822,12 @@ class DeployAI:
         as a failed command, which is the difference between a wrong path and a dead server."""
         url = read_first_line(self.health_url_file)
         if not url:
-            return ""
+            cmd = read_first_line(self.health_cmd_file)
+            if not cmd:
+                return ""
+            # A command probe: exit 0 is the answer, anything else answered nothing.
+            result = self.run(shlex.split(cmd), capture=True)
+            return "ok" if result.returncode == 0 else "none"
         result = self.run(
             ["curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", url],
             capture=True,
@@ -747,32 +837,42 @@ class DeployAI:
         return result.stdout.strip() or "none"
 
     def health_problems(self) -> list:
-        """Why this system is not healthy, in the words a reader can act on."""
+        """Why this system is not healthy, in the words a reader can act on.
+
+        Units are the primary probe and an endpoint or command is an addition to them: a host with
+        active units and no endpoint is healthy, and a command probe answers `ok` rather than an
+        HTTP code.  Requiring an endpoint is only right when nothing else was configured."""
+        units = path_list_file(self.health_units_file)
         problems = [f"{unit} inactive"
-                    for unit in path_list_file(self.health_units_file)
+                    for unit in units
                     if self.run(["systemctl", "is-active", "--quiet", unit]).returncode != 0]
         answer = self.api_answer()
-        if not answer:
-            problems.append("no health endpoint configured")
+        if not units and not answer:
+            problems.append("no health probe configured (units, endpoint, or command)")
         elif answer == "none":
             problems.append("health endpoint answered nothing")
-        elif answer[0] not in ("2", "3"):
+        elif answer and answer != "ok" and answer[0] not in ("2", "3"):
             problems.append(f"health endpoint answered {answer}")
         return problems
 
     # Before a switch the whole road has to be sound: ai's services, and the VM that has to converge on
-    # whatever this switch puts in place.
+    # whatever this switch puts in place.  A host-local deploy has no VM leg — the probe is whatever
+    # this host publishes (units, endpoint, or command).
     def check_health(self) -> bool:
-        return not self.health_problems() and self.vm_ssh("echo ok").returncode == 0
+        if self.health_problems():
+            return False
+        if not self.local_mode:
+            return self.vm_ssh("echo ok").returncode == 0
+        return True
 
     # After a switch only ai counts.  Switching ai restarts `buildvm-provision`, which rebuilds the
     # guest's system from ai's tree and reboots it, so the VM can be down for minutes while it
     # converges; counting that as a failed deploy would roll back a switch that is healthy on ai.
     def wait_health(self) -> bool:
-        for _ in range(HEALTH_RETRIES):
+        for _ in range(self.health_retries):
             if not self.health_problems():
                 return True
-            time.sleep(HEALTH_WAIT)
+            time.sleep(self.health_wait)
         return False
 
     # Remember where to come back to, before touching the switch.
@@ -799,15 +899,16 @@ class DeployAI:
                 if name.startswith(f"{LOADER_DEFAULT_NAME}-")]
 
     def efi_default_entry(self) -> str:
-        """The entry named by the overriding variable.  efivarfs files are an 8-byte attributes
-        header followed by the UTF-16le value."""
+        """The entry named by the overriding variable.  efivarfs files are a 4-byte attributes
+        word followed by the UTF-16le value -- slicing deeper eats the entry's first bytes,
+        which is how a real pin once reported `xos-3510...` for `nixos-3510...`."""
         for path in self.efi_default_files():
             try:
                 with open(path, "rb") as handle:
                     raw = handle.read()
             except OSError:
                 continue
-            entry = raw[8:].decode("utf-16-le", "ignore").strip("\x00")
+            entry = raw[4:].decode("utf-16-le", "ignore").strip("\x00")
             if entry:
                 return entry
         return ""
@@ -821,12 +922,46 @@ class DeployAI:
         for path in self.efi_default_files():
             try:
                 os.unlink(path)
+                continue
+            except FileNotFoundError:
+                continue  # vanished between listing and unlinking: that is the success case
             except OSError:
-                stale = True
+                pass  # almost certainly FS_IMMUTABLE_FL, which every efivarfs entry carries
+            if self.clear_immutable_and_unlink(path):
+                continue
+            stale = True
         if stale:
-            print("deploy-ai: warning: could not clear the loader-default EFI variable; "
+            print("deployctl: warning: could not clear the loader-default EFI variable; "
                   "a reboot may obey it instead of the pinned loader.conf", file=sys.stderr)
         return not stale
+
+    def clear_immutable_and_unlink(self, path: str) -> bool:
+        """Drop `FS_IMMUTABLE_FL` the way `chattr -i` does, then unlink.  A filesystem that does
+        not report flags at all (ENOTTY -- no efivarfs, and the test harness's tmpfs) has nothing
+        to clear, so the retry stands on its own.  Returns False when the variable survives:
+        the flag is set and the filesystem refused to drop it, or the unlink fails again."""
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            return False
+        try:
+            try:
+                flags = struct.unpack("l", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("l", 0)))[0]
+            except OSError as unreadable:
+                if unreadable.errno != errno.ENOTTY:
+                    return False  # a real flags word we could not read: do not unlink blind
+            else:
+                if flags & FS_IMMUTABLE_FL:
+                    fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("l", flags & ~FS_IMMUTABLE_FL))
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+        try:
+            os.unlink(path)
+        except OSError:
+            return False
+        return True
 
     def boot_default_entry(self) -> str:
         """What the next boot actually obeys: the variable wins when it names an entry."""
@@ -871,7 +1006,7 @@ class DeployAI:
         result = self.run([os.path.join(toplevel, "bin", "switch-to-configuration"), "boot"], capture=True)
         if result.returncode != 0:
             # Without this the installer's refusal is swallowed and the caller only sees "no entry".
-            print(f"deploy-ai: boot-loader install failed (exit {result.returncode}): "
+            print(f"deployctl: boot-loader install failed (exit {result.returncode}): "
                   f"{(result.stderr or result.stdout or '').strip()[:400]}", file=sys.stderr)
         return self.boot_entry_for(toplevel)
 
@@ -880,7 +1015,7 @@ class DeployAI:
         `system-N-link` symlinks in /nix/var/nix/profiles and refuses when there are none, so a
         deployed toplevel needs a profile to get a boot entry (and the profile doubles as a GC
         root keeping the rollback target alive).  Written directly: the link format is just
-        symlinks, and the nix CLI has no profile-link command deploy-ai could call here."""
+        symlinks, and the nix CLI has no profile-link command deployctl could call here."""
         current = os.path.realpath(self.system_profile)
         if current == os.path.realpath(toplevel):
             return
@@ -921,7 +1056,7 @@ class DeployAI:
         if self.dry_run or not entry:
             return False
         if not self.set_loader_default(entry):
-            print(f"deploy-ai: warning: could not pin {entry} in {self.boot_conf}; "
+            print(f"deployctl: warning: could not pin {entry} in {self.boot_conf}; "
                   "a reboot will boot the newest generation", file=sys.stderr)
             return False
         return True
@@ -929,45 +1064,104 @@ class DeployAI:
     def confirm_boot(self) -> None:
         """Point the next boot at the running generation: the repair after an out-of-band switch,
         when a dead deploy had left the pin on the generation before it."""
-        self.need()
+        if self.local_mode:
+            self.local_need()
+        else:
+            self.need()
         entry = self.install_boot_entry(self.current_system())
         if not entry:
             die("no systemd-boot entry names the running system; nothing to confirm")
         if not self.set_loader_default(entry):
             fail(f"could not write the loader default for {entry} in {self.boot_conf}")
-        print(f"deploy-ai: the next boot runs the running generation ({entry})")
+        print(f"deployctl: the next boot runs the running generation ({entry})")
 
     def rollback(self) -> bool:
         previous = read_first_line(os.path.join(self.state, "rollback-previous"))
         switcher = os.path.join(previous, "bin", "switch-to-configuration") if previous else ""
         if not previous or not os.access(switcher, os.X_OK):
-            print("deploy-ai: no rollback target recorded; leaving the new system in place", file=sys.stderr)
+            print("deployctl: no rollback target recorded; leaving the new system in place "
+                  f"(state={self.state} previous={previous or 'EMPTY'} switcher="
+                  f"{switcher or 'NONE'} executable={os.access(switcher, os.X_OK) if switcher else False})",
+                  file=sys.stderr)
             return False
-        print(f"deploy-ai: rolling back to {previous}", file=sys.stderr)
+        print(f"deployctl: rolling back to {previous}", file=sys.stderr)
         result = self.run([switcher, "switch"])
         if result.returncode != 0:
-            print(f"deploy-ai: the rollback switch exited {result.returncode}", file=sys.stderr)
+            print(f"deployctl: the rollback switch exited {result.returncode}", file=sys.stderr)
             return False
+        # deploy-rs lesson: activation already set the system profile to the failed toplevel, so
+        # a bad generation survives as a GC root and as a future rollback target.  Purge it.
+        self.purge_bad_generation()
         return True
+
+    def purge_bad_generation(self) -> None:
+        """Unlink system-profile generations pointing at the failed toplevel.  The profile is
+        the rollback ledger (`switch-to-configuration` sets it before activation), and a bad
+        generation kept in it is disk GC will never reclaim plus an entry a later rollback could
+        boot.  Unlinking the `-link` and its plain sibling is exactly `nix-env --delete-generations`
+        for one generation."""
+        if self.dry_run or not self.toplevel:
+            return
+        profile_dir = os.path.dirname(self.system_profile)
+        prefix = os.path.basename(self.system_profile) + "-"
+        bad = os.path.realpath(self.toplevel)
+        purged = []
+        try:
+            names = os.listdir(profile_dir)
+        except OSError:
+            return
+        for name in names:
+            if not name.startswith(prefix):
+                continue
+            stem = name[len(prefix):]
+            if not stem.isdigit() and not stem.endswith("-link"):
+                continue
+            gen = stem.split("-")[0]
+            path = os.path.join(profile_dir, name)
+            link = os.path.join(profile_dir, f"{prefix}{gen}-link")
+            try:
+                target = os.path.realpath(link)
+            except OSError:
+                continue
+            if target != bad:
+                continue
+            for candidate in (link, path):
+                try:
+                    os.unlink(candidate)
+                except OSError:
+                    pass
+            if name.endswith("-link"):
+                purged.append(name)
+        if purged:
+            print(f"deployctl: purged failed generation(s) from the system profile: "
+                  f"{', '.join(sorted(set(purged)))}", file=sys.stderr)
 
     def do_switch(self) -> None:
         if self.dry_run:
-            print(f"deploy-ai: dry run; would switch ai to {self.toplevel}")
+            print(f"deployctl: dry run; would switch ai to {self.toplevel}")
             return
         result = self.run([os.path.join(self.toplevel, "bin", "switch-to-configuration"), "switch"])
-        if result.returncode != 0:
-            fail(f"the switch failed: switch-to-configuration exit {result.returncode}")
+        if result.returncode == 0:
+            return
+        # switch-to-configuration exits 2/3/4 *after* relinking /run/current-system when units
+        # failed — the new system IS running, and health (not the exit code) decides rollback.
+        if self.current_system() == os.path.realpath(self.toplevel):
+            print(f"deployctl: switch exited {result.returncode} with units failed; the new system is "
+                  "linked and running — health will decide", file=sys.stderr)
+            return
+        fail(f"the switch failed: switch-to-configuration exit {result.returncode}; "
+             "/run/current-system is unchanged")
 
     # The guard is a timed reboot.  While the pin points at the old generation, that reboot is
     # the rollback a hung new system needs; the tail cancels it once health has passed.
     def arm_guard(self) -> None:
         if self.dry_run:
             return
-        result = self.run(["systemctl", "reboot", "--when", f"+{GUARD_MINUTES}m"], capture=True)
+        result = self.run(["systemctl", "reboot", "--when", f"+{self.guard_minutes}m"], capture=True)
         if result.returncode == 0:
-            print(f"deploy-ai: guard armed: reboot in {GUARD_MINUTES}m unless cancelled by a healthy switch")
+            print(f"deployctl: guard armed: reboot in {self.guard_minutes}m unless cancelled by a healthy switch")
         else:
-            print("deploy-ai: warning: timed reboot unavailable; no automatic reboot on a hang",
+            print("deployctl: warning: timed reboot unavailable; no automatic reboot on a hang",
                   file=sys.stderr)
 
     def cancel_guard(self) -> None:
@@ -987,7 +1181,7 @@ class DeployAI:
             self.run(["shutdown", "-c"], capture=True)
             time.sleep(2)
         if os.path.exists(self.shutdown_schedule):
-            print("deploy-ai: warning: the guard reboot is still scheduled; run "
+            print("deployctl: warning: the guard reboot is still scheduled; run "
                   "`shutdown -c` on ai to stand it down", file=sys.stderr)
 
     # A deploy that only adds a port forward can leave qemu running the old command line: nothing
@@ -1014,7 +1208,7 @@ class DeployAI:
             return
         if want and want != live:
             self.run(["systemctl", "restart", "buildvm.service"], capture=True)
-            print("deploy-ai: buildvm.service restarted: its live command line lacked the "
+            print("deployctl: buildvm.service restarted: its live command line lacked the "
                   f"installed port forwards ({sorted(want)})")
 
     def finish_ai_records(self, sha: str) -> None:
@@ -1027,12 +1221,8 @@ class DeployAI:
             except OSError:
                 pass
         # The switch is confirmed: provisioning already read `pending-commit` (if it ran at all),
-        # and `commit` is the truth from here on.  A leftover pending file would mislead the next
-        # provisioning on an out-of-band switch.
-        try:
-            os.remove(os.path.join(self.state, "pending-commit"))
-        except OSError:
-            pass
+        # and `commit` is the truth from here on.
+        self.clear_pending()
         with open(os.path.join(self.state, "toplevel"), "w", encoding="utf-8") as handle:
             handle.write(self.toplevel + "\n")
         with open(os.path.join(self.state, "commit"), "w", encoding="utf-8") as handle:
@@ -1046,7 +1236,7 @@ class DeployAI:
     def do_status(self) -> str:
         """One screen: what ai runs, whether it is healthy, what the VM was told, what happened last."""
         deployed = read_first_line(os.path.join(self.state, "commit")) or read_first_line(self.baseline_commit_file)
-        print("deploy-ai: ai now")
+        print("deployctl: ai now")
         say("commit", short(deployed))
         # Truth, not memory: an out-of-band switch moves the system without moving the record,
         # and `--status` is asked precisely when something looks wrong.
@@ -1150,19 +1340,30 @@ class DeployAI:
         self.record_rollback(current)
 
         # The current system must be healthy before a switch, or the switch hides an existing break.
+        # `--allow-current-unhealthy` is the explicit override for the one case where the switch IS
+        # the fix: the probe names a subsystem the new system replaces (e.g. a runner whose token
+        # was superseded).  The operator vouches for the known break; the post-switch health
+        # confirmation still gates the result, so a switch that does not fix it still rolls back.
         if not self.check_health():
             problems = self.health_problems()
             detail = ", ".join(problems) or f"the build VM at {BUILD_HOST}:{BUILD_PORT} is unreachable"
-            die(f"the CURRENT system is already unhealthy ({detail}); switching would hide that.  "
-                f"Fix it out-of-band or reboot {AI}")
+            if not self.allow_current_unhealthy:
+                die(f"the CURRENT system is already unhealthy ({detail}); switching would hide that.  "
+                    f"Fix it out-of-band or reboot {AI}")
+            print(f"deployctl: proceeding despite an unhealthy current system "
+                  f"(--allow-current-unhealthy): {detail}")
 
         # Armed only now: a build that fails after an hour must not leave a reboot pending.
-        self.arm_guard()
+        # A host that opted out of the boot pin has no guard either: without a pinned entry a
+        # scheduled reboot cannot walk anything back — it can only surprise the operator.
+        guarded = self.boot_pin_enabled()
+        if guarded:
+            self.arm_guard()
         if self.dry_run:
             # Nothing was switched, so nothing is recorded: a record claims what is live, and
             # `--status` would read a dry run as a deploy.
             self.do_switch()
-            print("deploy-ai: nothing applied (--dry-run)")
+            print("deployctl: nothing applied (--dry-run)")
             return
 
         # Pin the boot default to the RUNNING generation.  `switch` installs the new generation
@@ -1170,7 +1371,8 @@ class DeployAI:
         # so between the switch and the health confirmation below, any reboot boots the OLD
         # generation on its own.  The pin holds until the tail confirms it; nothing rewrites the
         # pin at boot, so a deploy that never confirmed leaves an old default and needs `--confirm-boot`.
-        self.pin_boot(self.install_boot_entry(current))
+        if guarded:
+            self.pin_boot(self.install_boot_entry(current))
 
         # Before the handoff, record the commit this switch converges onto.  Activation restarts
         # `buildvm-provision`, which runs *inside* this switch: a patch deploy carries no `self.rev`,
@@ -1180,21 +1382,7 @@ class DeployAI:
         with open(pending, "w", encoding="utf-8") as handle:
             handle.write(sha + "\n")
 
-        # Everything after arm_guard runs as a transient systemd unit: the health wait, the boot
-        # confirmation, the records, and the guard cancel finish even if this session dies.  A
-        # death before the switch leaves the old generation live and pinned — nothing to undo.
-        result = self.run(["systemd-run", "--unit=deploy-ai-switch", "--wait", "--collect",
-                           gate_binary(sys.argv[0]),
-                           "--switch-toplevel", self.toplevel, "--sha", sha])
-        if result.returncode != 0:
-            # systemd-run sends the unit's stdout to the journal, not back to --wait; without
-            # this tail the operator sees only `exit 1` and has to go dig.
-            unit_log = self.run(["journalctl", "--no-pager", "-u", "deploy-ai-switch", "-n", "60"],
-                                capture=True)
-            if unit_log.stdout:
-                print(unit_log.stdout, file=sys.stderr, end="")
-            fail(f"deploy of {sha} failed (switch unit exit {result.returncode}); check "
-                 f"`journalctl -u deploy-ai-switch` and `deploy-ai --status`")
+        self.run_tail_unit(sha)
 
     def switch_tail(self, sha: str) -> int:
         """The post-arm_guard sequence, run inside the transient switch unit.  The records move
@@ -1206,37 +1394,156 @@ class DeployAI:
             # may have made the broken generation the boot default before failing.  Stand the
             # guard down only when the machine is demonstrably healthy; if activation broke
             # partway, the guard's own reboot is what walks ai back to the pinned generation.
-            self.pin_boot(self.install_boot_entry(self.read_rollback_previous()))
+            if self.boot_pin_enabled():
+                self.pin_boot(self.install_boot_entry(self.read_rollback_previous()))
+            else:
+                print("deployctl: the switch failed; the previous generation is still running",
+                      file=sys.stderr)
             if self.check_health():
                 self.cancel_guard()
-            else:
-                print("deploy-ai: the system is unhealthy after the failed switch; the boot pin "
+                self.clear_pending()
+            elif self.boot_pin_enabled():
+                print("deployctl: the system is unhealthy after the failed switch; the boot pin "
                       "boots the previous generation and the reboot guard stays armed",
                       file=sys.stderr)
             raise
         if not self.wait_health():
-            print("deploy-ai: the new system never became healthy; switching back", file=sys.stderr)
-            self.pin_boot(self.install_boot_entry(self.read_rollback_previous()))
+            print("deployctl: the new system never became healthy; switching back", file=sys.stderr)
+            if self.boot_pin_enabled():
+                self.pin_boot(self.install_boot_entry(self.read_rollback_previous()))
             if not self.rollback():
                 # Even the switch-back broke.  A broken machine with the guard cancelled recovers
                 # only when someone reboots into the pinned entry, so keep the guard armed and
                 # say so instead of reporting a rollback that did not happen.
                 fail(f"deploy of {sha} failed and the switch-back also failed; the boot pin boots "
                      f"the previous generation and the reboot guard stays armed; "
-                     f"log: {os.path.join(self.state, 'log', 'build.log')}")
+                     f"log: {self.deploy_log()}")
             self.cancel_guard()
-            fail(f"deploy of {sha} failed and was rolled back; log: {os.path.join(self.state, 'log', 'build.log')}")
+            self.clear_pending()
+            fail(f"deploy of {sha} failed and was rolled back; log: {self.deploy_log()}")
+        if self.local_mode:
+            # A fleet host has no boot pin unless the module says its next boot is ours to
+            # choose; the records it keeps are the running system itself, not a source tree.
+            if self.boot_pin_enabled():
+                self.confirm_boot()
+            self.finish_local_records(sha)
+            self.cancel_guard()
+            print(f"deployctl: {socket.gethostname()} is now running {sha} ({self.toplevel})")
+            return 0
         self.confirm_boot()
         self.finish_ai_records(sha)
         self.cancel_guard()
         self.restart_stale_qemu()
-        print(f"deploy-ai: ai is now running {sha} ({self.toplevel})")
+        print(f"deployctl: ai is now running {sha} ({self.toplevel})")
         return 0
+
+    def clear_pending(self) -> None:
+        """A rolled-back deploy converges onto nothing, so the `pending-commit` claim it left
+        behind must go: that file exists to name the commit the next provisioning converges
+        onto, and a stale one would mislead the next out-of-band switch."""
+        try:
+            os.remove(os.path.join(self.state, "pending-commit"))
+        except OSError:
+            pass
+
+    def deploy_log(self) -> str:
+        return os.path.join(self.state, "log", "switch.log" if self.local_mode else "build.log")
+
+    def run_tail_unit(self, sha: str) -> None:
+        # Everything after arm_guard runs as a transient systemd unit: the health wait, the boot
+        # confirmation, the records, and the guard cancel finish even if this session dies.  A
+        # death before the switch leaves the old generation live and pinned — nothing to undo.
+        # systemd >= 257 no longer forwards the caller's environment to transient units, so the
+        # switch unit must be handed a PATH explicitly or every bare lookup inside deployctl
+        # (`true`, `systemctl`, `journalctl`) fails with ENOENT.  The DEPLOYCTL_* overrides have
+        # to ride along too: a caller that opted out of the boot pin (or moved the state dir) via
+        # env would otherwise watch the tail unit ignore it and rewrite the loader default anyway.
+        env_props = ["PATH=/run/current-system/sw/bin"]
+        env_props += [f"{k}={v}" for k, v in sorted(os.environ.items()) if k.startswith("DEPLOYCTL_")]
+        argv = ["systemd-run", "--unit=deployctl-switch", "--wait", "--collect"]
+        for prop in env_props:
+            argv += ["--property=Environment=" + prop]
+        argv += [gate_binary(sys.argv[0], self.toplevel),
+                 "--switch-toplevel", self.toplevel, "--sha", sha]
+        if self.local_mode:
+            argv.append("--local")
+        result = self.run(argv)
+        # systemd-run sends the unit's stdout to the journal, not back to --wait; echo the unit's
+        # own summary either way, so the invoking shell — CI's deploy step over ssh, an operator —
+        # sees "is now running <sha>" (success) or the unit log (failure) without going digging.
+        unit_log = self.run(["journalctl", "--no-pager", "-u", "deployctl-switch", "-n",
+                             "60" if result.returncode != 0 else "10"], capture=True)
+        if unit_log.stdout:
+            print(unit_log.stdout, file=sys.stderr if result.returncode != 0 else sys.stdout, end="")
+        if result.returncode != 0:
+            fail(f"deploy of {sha} failed (switch unit exit {result.returncode}); check "
+                 f"`journalctl -u deployctl-switch` and `deployctl --status`")
+
+    def run_local(self) -> None:
+        """CI's host-local deploy: the closure is already on this host (`nix copy` from the
+        buildvm cache fetched it), so this is `switch_with_guards` without fetch or build —
+        pin the running generation, switch, poll health, and roll back plus purge the bad
+        generation if the new system never becomes healthy."""
+        self.local_need()
+        if not self.sha:
+            die("--toplevel requires --sha; the records name the commit this switch converges onto")
+        toplevel = os.path.realpath(self.toplevel)
+        if not os.access(os.path.join(toplevel, "bin", "switch-to-configuration"), os.X_OK):
+            die(f"{self.toplevel} is not a system toplevel: no bin/switch-to-configuration "
+                f"(did `nix copy` land the closure?)")
+        self.toplevel = toplevel
+        self.acquire_lock()
+        try:
+            self.switch_with_guards(self.sha)
+        finally:
+            self.release_lock()
+
+    def do_rollback(self) -> None:
+        """Human re-entry of the rollback: switch back to the generation the last deploy
+        recorded, purge the bad one from the profile ledger, and stand the guard down."""
+        self.local_need()
+        previous = self.read_rollback_previous()
+        if not previous:
+            die(f"no previous generation recorded in {self.state}; nothing to roll back to")
+        self.toplevel = self.current_system()   # what the purge drops once the switch-back lands
+        self.acquire_lock()
+        try:
+            if self.boot_pin_enabled():
+                self.pin_boot(self.install_boot_entry(previous))
+            if not self.rollback():
+                fail("the rollback switch failed; boot the previous generation manually")
+            if self.boot_pin_enabled() and self.check_health():
+                self.confirm_boot()
+            self.cancel_guard()
+        finally:
+            self.release_lock()
+
+    def finish_local_records(self, sha: str) -> None:
+        """What a fleet host claims is live: the running toplevel and its commit.  There is no
+        source tree on these hosts, so `pending-commit`/`rollback-previous` are cleared rather
+        than fed to provisioning the way ai's records are."""
+        for name in ("commit", "toplevel"):
+            try:
+                os.remove(os.path.join(self.state, name + "-previous"))
+            except OSError:
+                pass
+        for name in ("pending-commit", "rollback-previous"):
+            try:
+                os.remove(os.path.join(self.state, name))
+            except OSError:
+                pass
+        with open(os.path.join(self.state, "toplevel"), "w", encoding="utf-8") as handle:
+            handle.write(self.toplevel + "\n")
+        with open(os.path.join(self.state, "commit"), "w", encoding="utf-8") as handle:
+            handle.write(sha + "\n")
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(os.path.join(self.state, "refs.log"), "a", encoding="utf-8") as handle:
+            handle.write(f"{stamp}\t{sha}\t{self.toplevel}\n")
 
     # `git archive` streams the commit's tree; `tar` needs somewhere to unpack it, and a bare mirror
     # has no worktree, so both directions go through a temporary directory.
     def archive_dir(self, sha: str) -> str:
-        dest = tempfile.mkdtemp(prefix="deploy-ai-archive.")
+        dest = tempfile.mkdtemp(prefix="deployctl-archive.")
         pack = subprocess.Popen(["git", "--git-dir", self.mirror, "archive", "--format=tar", sha],
                                 stdout=subprocess.PIPE)
         unpack = self.run(["tar", "x", "-C", dest], stdin=pack.stdout)
@@ -1268,14 +1575,14 @@ class DeployAI:
                        capture=True)
         self.sha = rev.stdout.strip() if rev.returncode == 0 else ""
         if not self.sha:
-            die(f"{self.ref} does not exist in {self.repo}; run 'deploy-ai --repo \"{self.repo}\" --list'")
+            die(f"{self.ref} does not exist in {self.repo}; run 'deployctl --repo \"{self.repo}\" --list'")
 
         base = self.baseline_commit()
         trusted = self.trust_match()
         self.check_history(base, trusted=bool(trusted))
 
         self.acquire_lock()
-        work = tempfile.mkdtemp(prefix="deploy-ai-tree.")
+        work = tempfile.mkdtemp(prefix="deployctl-tree.")
         try:
             self.unpack_local_tar(self.archive_dir(self.sha), work)
             if trusted:
@@ -1346,7 +1653,7 @@ class DeployAI:
         src = self.effective_base()
         if not os.path.isdir(src):
             die(f"{src} is missing; the running system was built without "
-                f"nixflakes.deploy-ai.deployedSource")
+                f"nixflakes.deployctl.deployedSource")
         pack = subprocess.Popen(["tar", "-C", src, "-cf", "-", "."], stdout=subprocess.PIPE)
         unpack = self.run(["tar", "-x", "-C", dest], stdin=pack.stdout)
         pack.stdout.close()
@@ -1367,9 +1674,9 @@ class DeployAI:
         if self.run(["git", "-C", dest, "apply", "-p1", patch]).returncode != 0:
             die(f"the patch does not apply to the deployed commit {base}")
         self.run(["git", "-C", dest, "add", "-A"])
-        commit = self.run(["git", "-C", dest, "-c", "user.name=deploy-ai",
-                           "-c", "user.email=deploy-ai@localhost", "commit", "--quiet",
-                           "-m", f"deploy-ai submit onto {base}"], capture=True)
+        commit = self.run(["git", "-C", dest, "-c", "user.name=deployctl",
+                           "-c", "user.email=deployctl@localhost", "commit", "--quiet",
+                           "-m", f"deployctl submit onto {base}"], capture=True)
         if commit.returncode != 0:
             fail(f"cannot commit the reconstructed tree in {dest}")
         self.sha = self.run(["git", "-C", dest, "rev-parse", "HEAD"], capture=True).stdout.strip()
@@ -1383,14 +1690,14 @@ class DeployAI:
         tmp = dest + ".tmp"
         shutil.rmtree(tmp, ignore_errors=True)
         if self.run(["git", "clone", "--quiet", "--bare", tree, tmp], capture=True).returncode != 0:
-            print("deploy-ai: warning: could not keep the reconstructed commit; the next deploy can "
+            print("deployctl: warning: could not keep the reconstructed commit; the next deploy can "
                   "still diff, but nothing will resolve this commit", file=sys.stderr)
             return
         try:
             shutil.rmtree(dest, ignore_errors=True)
             os.replace(tmp, dest)
         except OSError as error:
-            print(f"deploy-ai: warning: could not record {dest}: {error}", file=sys.stderr)
+            print(f"deployctl: warning: could not record {dest}: {error}", file=sys.stderr)
 
     # Every submission takes this road, including one that only changes the build VM's own files: ai
     # runs the api server, so ai is what has to be healthy, and the guest picks the change up when
@@ -1408,17 +1715,17 @@ class DeployAI:
     def do_submit(self) -> str:
         self.need()
         if not os.access(self.policy_file, os.R_OK):
-            die(f"{self.policy_file} is missing; enable nixflakes.deploy-ai on ai first")
+            die(f"{self.policy_file} is missing; enable nixflakes.deployctl on ai first")
 
         self.acquire_lock()
-        work = tempfile.mkdtemp(prefix="deploy-ai-submit.")
+        work = tempfile.mkdtemp(prefix="deployctl-submit.")
         try:
             patch = self.save_incoming_patch()
             base = self.baseline_commit()
             self.reconstruct_tree(patch, work, base)
             self.retain_base(work)
 
-            print(f"deploy-ai: {'--vet' if self.vet_only else '--submit'}: "
+            print(f"deployctl: {'--vet' if self.vet_only else '--submit'}: "
                   f"{short(self.sha)} onto {short(base)}")
             say("size", f"{hum(self.patch_size)} of {hum(self.submit_cap)} allowed")
             say("applies", "cleanly")
@@ -1435,7 +1742,7 @@ class DeployAI:
 
             if self.vet_only or self.dry_run:
                 say("would", "build on ai, switch ai, and reboot back if it never becomes healthy")
-                print(f"deploy-ai: nothing applied ({'--vet' if self.vet_only else '--dry-run'})")
+                print(f"deployctl: nothing applied ({'--vet' if self.vet_only else '--dry-run'})")
                 return "ok"
             self.apply_on_ai(work, self.sha)
             self.cache_base_tree(work)
@@ -1446,7 +1753,7 @@ class DeployAI:
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(prog="deploy-ai", add_help=False, description=USAGE)
+    parser = argparse.ArgumentParser(prog="deployctl", add_help=False, description=USAGE)
     parser.add_argument("--repo", default="")
     parser.add_argument("--ref", default="")
     parser.add_argument("--dry-run", action="store_true")
@@ -1456,7 +1763,14 @@ def parse_args(argv):
     parser.add_argument("--vet", action="store_true")
     parser.add_argument("--switch-toplevel", default="")
     parser.add_argument("--sha", default="")
+    parser.add_argument("--toplevel", default="")
+    parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--local", action="store_true",
+                        help="internal: this run is on the target host, not ai's gate")
     parser.add_argument("--confirm-boot", action="store_true")
+    parser.add_argument("--allow-current-unhealthy", action="store_true",
+                        help="waive the pre-switch health gate: the reported break is what this "
+                             "switch itself replaces; post-switch confirmation still gates")
     parser.add_argument("-h", "--help", action="store_true")
     try:
         args, extra = parser.parse_known_args(argv)
@@ -1479,17 +1793,23 @@ def main(argv=None):
     except (AttributeError, OSError):
         pass
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    tool = DeployAI()
+    tool = DeployCtl()
     tool.repo = args.repo
     tool.ref = args.ref
     tool.dry_run = args.dry_run
+    tool.allow_current_unhealthy = args.allow_current_unhealthy
     tool.vet_only = args.vet
 
     if args.switch_toplevel:
         # Re-entry point of the transient switch unit armed by a real deploy
         # (see switch_with_guards): the tail must finish even if the ssh session
-        # that started the deploy dies during activation.
-        tool.need()
+        # that started the deploy dies during activation.  `--local` marks the
+        # fleet-host variant: the guards probe this host, not ai and its VM.
+        if args.local:
+            tool.local_mode = True
+            tool.local_need()
+        else:
+            tool.need()
         tool.toplevel = args.switch_toplevel
         if not args.sha:
             print(USAGE, file=sys.stderr)
@@ -1498,13 +1818,34 @@ def main(argv=None):
         tool.switch_tail(args.sha)
         return 0
 
+    if args.rollback:
+        tool.local_mode = True
+        tool.do_rollback()
+        print("result: applied")
+        return 0
+    if args.toplevel:
+        tool.local_mode = True
+        tool.toplevel = args.toplevel
+        tool.sha = args.sha
+        tool.run_local()
+        print("result: ok" if args.dry_run else "result: applied")
+        return 0
+
     if args.confirm_boot:
-        tool.need()
+        # On the gate host this keeps its allowlist contract; on a fleet host wired with
+        # `nixflakes.deploy` there is no allowlist at all, and confirming the boot is just a
+        # local repair of the pin — `confirm_boot` picks the matching preconditions itself.
+        if not os.access(tool.allowlist_file, os.R_OK):
+            tool.local_mode = True
         tool.confirm_boot()
         print("result: ok")
         return 0
     if args.status:
-        tool.need()
+        # Same local fallback as --confirm-boot: fleet hosts have no allowlist, and a
+        # read-only status report should still answer there.
+        if not os.access(tool.allowlist_file, os.R_OK):
+            tool.local_mode = True
+        tool.local_need() if tool.local_mode else tool.need()
         verdict = tool.do_status()
         print(f"result: {verdict}")
         return 0

@@ -94,6 +94,24 @@ in
       }
     else
       prev.python314;
+  # CUDA 13 regression (nixpkgs 2026-12): cccl stopped bundling the NVTX headers, and
+  # nixpkgs' CUDA-enabled onnxruntime does not add the split-out `nvtx` package to its CUDA
+  # inputs, so contrib_ops/cuda/moe/qmoe_offload.cc fails with
+  # `nvtx3/nvToolsExt.h: No such file or directory`.  Hand it the header package ourselves.
+  onnxruntime =
+    if withCuda then
+      prev.onnxruntime.overrideAttrs (finalAttrs: old: {
+        buildInputs = (old.buildInputs or [ ]) ++ [ final.cudaPackages.nvtx ];
+        # nixpkgs 2026-12 regression (onnxruntime 1.32.0): the CUDA postFixup runs
+        # `remove-references-to -t <cuda_nvcc> libonnxruntime_providers_cuda.so` but
+        # nativeBuildInputs never supplies the tool, so stdenv's implicit-hook PATH
+        # lookup fails with "remove-references-to: command not found".  Same shape as
+        # torch/source/default.nix, which does pass removeReferencesTo.  Upstream fix
+        # pending; drop with the lock that carries it.
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.removeReferencesTo ];
+      })
+    else
+      prev.onnxruntime;
   # nixpkgs 2026-12 regression: vmTools.runInLinuxVM (make-disk-image → buildvm's seed image,
   # and every classic-VM test) boots with `initrd-utils`, which copies libzstd/liblzma into the
   # initrd but not libz — while kmod 34.2 gained a hard NEEDED for libz.so.1.  Every `insmod`
@@ -129,7 +147,7 @@ in
   azure-storage-explorer = final.callPackage ./pkgs/azure-storage-explorer { };
   context-mode = final.callPackage ./pkgs/context-mode { };
   code-review-graph = final.callPackage ./pkgs/code-review-graph { };
-  deploy-ai = final.callPackage ./pkgs/deploy-ai { };
+  deployctl = final.callPackage ./pkgs/deployctl { };
   trilium-git-sync = final.callPackage ./pkgs/trilium-git-sync { };
   pi-mcp-adapter = final.callPackage ./pkgs/pi-mcp-adapter { };
   pi-subagents = final.callPackage ./pkgs/pi-subagents { };

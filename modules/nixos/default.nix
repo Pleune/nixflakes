@@ -1,7 +1,8 @@
 { ... }:
 {
   imports = [
-    ./deploy-ai
+    ./deploy
+    ./deployctl
     ./incus-backup-rustic
     ./strata
     ./virtualisation/buildvm

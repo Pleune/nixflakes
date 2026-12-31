@@ -167,12 +167,12 @@ in
   # touchEFIVars lets the install chroot mount efivarfs, and emits efi-vars.fd next to the image.
   # diskSize "auto" sizes the image to the closure, so the seed stays small instead of carrying
   # 20 GiB of preallocated space.
-  # `import "${pkgs.path}/..."` keeps the flake-input context on the interpolated string, and nix
-  # 2.35 realises that context by re-materialising the nixpkgs source into a nested
-  # `<hash>-<hash>-source` path that fresh stores have never fetched — `nix flake check` then dies
-  # with "path ... is not valid" on every clean machine.  The file is already in the store; drop the
-  # context so the import resolves the path directly.
-  system.build.diskImage = import (builtins.unsafeDiscardStringContext "${pkgs.path}/nixos/lib/make-disk-image.nix") {
+  # Never interpolate a store path into a string: nix 2.35 realises interpolated flake-input
+  # context by re-materialising the source into a nested `<hash>-<hash>-source` path that fresh
+  # stores have never fetched, and `nix flake check` dies with "path ... is not valid" on every
+  # clean machine.  Path concatenation keeps `pkgs.path` a plain path value whose context flows
+  # into the disk-image derivation as an ordinary input, with no eval-time realisation.
+  system.build.diskImage = import (pkgs.path + /nixos/lib/make-disk-image.nix) {
     inherit config lib pkgs;
     name = "buildvm-bootstrap";
     label = "buildvm";

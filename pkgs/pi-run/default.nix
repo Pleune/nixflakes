@@ -3,7 +3,7 @@
 # on stderr, the final assistant text on stdout).
 #
 # callPackage'd from platforms/buildvm.nix rather than overlaid, exactly like
-# cua-driver: overlay.nix is outside the deploy-ai gate's allowlist, and only
+# cua-driver: overlay.nix is outside the deployctl gate's allowlist, and only
 # the guest needs this.  `pi` is passed in as an argument so the caller picks
 # the agent build (mitchpi from perSystem packages).
 {

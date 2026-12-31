@@ -89,18 +89,62 @@ in
     # compilers run concurrently, which is what actually blew past the limit.
     # (Re-applied: this block fell out of main during a history rewrite once; `checks`'s
     # buildvm-guest-boot asserts it so it cannot silently vanish again.)
+    # Tuned against the 12 vCPU / 8 GiB reality: two *concurrent derivations* are what
+    # OOM-froze the guest (two opencv compiles at max-jobs=2), so derivations run strictly
+    # one at a time; zram absorbs compiler bursts.  Individual heavy packages that need
+    # more threads can raise `nix.buildCores` per-derivation (a drv attribute that sets
+    # NIX_BUILD_CORES, so torch/ort honor it too — but only where we opt in).
+    # so compile parallelism is capped per derivation.  cores = 4 globally:
+    # torch's ninja hardwires MAX_JOBS=$NIX_BUILD_CORES (default.nix preBuild).
+    # Measured on the live torch build: a cc1plus peaks ~0.9 GiB, so cores 4
+    # runs ~5 GiB of anon against 8 GiB — the spill lands in the 8 GiB zram
+    # pool at zstd ~4.7:1 (live mm_stat: 247 MiB orig -> 53 MiB of RAM
+    # backing) instead of hitting the OOM killer.  cores 6 is what killed
+    # torch_cpu at [1806/3415] (w12) on the old 49% pool; with the 100% pool
+    # it would only fail as a nohang SIGTERM after thrashing, so 4 is the
+    # ceiling that never leans on the handler.  A per-package fix
+    # (enableParallelBuilding or a MAX_JOBS overrideAttrs) would change the
+    # derivation hash and kill public-cache hit rate; `cores` is a *runtime*
+    # option — it never enters the hash, so substitutions keep working and
+    # local builds stay safe.
     zramSwap.enable = true;
-    nix.settings.max-jobs = 2;
-    nix.settings.cores = 2;
+    zramSwap.memoryPercent = 100;
+    nix.settings.max-jobs = 1;
+    nix.settings.cores = 4;
 
-    # nohang (humane OOM handler) alongside zram: on an 8 GiB builder the kernel's OOM
-    # killer is a coin flip that routinely kills the nix builder mid-build and leaves no
-    # attributable failure.  nohang watches PSI, kills the largest offender, and logs what
-    # it killed and why, so an OOM failure names its victim.  `basic` = upstream's server
-    # tuning; the desktop units are optional here, the builder is the critical workload.
+    # nohang: the humane OOM handler.  Without it the kernel OOM killer makes
+    # a coin-flip victim and names nothing — that is the root cause of the
+    # unattributable build 7-9 deaths ("interrupted by the user").  (It was
+    # added in 1b6436e and silently dropped when c2f854f rewrote this block;
+    # this restores it, tuned to integrate with the 100% zram pool above.)
+    #   * nohang's primary kill test is `MemAvailable <= X AND SwapFree <= Y`
+    #     (verified in check_mem_swap_ex of nohang 0.3.0).  With the pool sized
+    #     at 100% of RAM the guest may use RAM *plus* ~8 GiB of compressed
+    #     swap (~2x effective) before SIGTERM/SIGKILL at 5%/2% MemAvailable
+    #     and 10%/4% SwapFree — instead of the kernel killing at the first
+    #     RAM squeeze.
+    #   * zram_checking_enabled=True: nohang also watches MemUsedZram — the
+    #     pool's *real* RAM backing store (mm_stat field 3 = mem_used_total;
+    #     observed ~5:1 compression for compiler output on kernel 6.18).  The
+    #     thresholds are a share of MemTotal, so compressible data fills the
+    #     pool to its capacity before any kill, while an incompressible burst
+    #     (ratio -> 1:1, backing eats RAM 1:1) trips the 35%/45% zram limits
+    #     long before the pool itself is full.
+    #   * psi_checking_enabled=True: sustained pressure-stall (full avg10 over
+    #     soft 40 for 30s) kills the worst offender even while swap capacity
+    #     remains — catching the thrashing that froze ssh sessions, which is
+    #     exactly what this VM used to suffer.
     services.nohang = {
       enable = true;
-      configPath = "basic";
+      configPath = pkgs.runCommand "nohang-buildvm.conf" {} ''
+        sed \
+          -e 's/^zram_checking_enabled = False/zram_checking_enabled = True/' \
+          -e 's/^psi_checking_enabled = False/psi_checking_enabled = True/' \
+          -e 's/^warning_threshold_max_zram = 45 %/warning_threshold_max_zram = 25 %/' \
+          -e 's/^soft_threshold_max_zram = 55 %/soft_threshold_max_zram = 35 %/' \
+          -e 's/^hard_threshold_max_zram = 60 %/hard_threshold_max_zram = 45 %/' \
+          ${pkgs.nohang}/etc/nohang/nohang.conf > $out
+      '';
     };
 
     # ── Networking: static addressing on qemu's NAT ────────────────────────────────────
@@ -260,7 +304,7 @@ in
     # Same context-realization trap as platforms/buildvm-bootstrap.nix's diskImage: drop the
     # flake-input context so the import resolves the in-store file directly instead of demanding a
     # nested `<hash>-<hash>-source` path.
-    nixflakes.buildvm.diskImage = import (builtins.unsafeDiscardStringContext "${inputs.nixpkgs}/nixos/lib/make-disk-image.nix") {
+    nixflakes.buildvm.diskImage = import (inputs.nixpkgs + /nixos/lib/make-disk-image.nix) {
       inherit pkgs config lib;
       name = "buildvm-disk";
       label = "buildvm";
@@ -322,7 +366,7 @@ in
       # FileNotFoundError wrapped by the MCP client's TaskGroup into "unhandled errors in a
       # TaskGroup (1 sub-exception)".
       #
-      # callPackage'd here rather than overlaid: overlay.nix is outside the deploy-ai gate's
+      # callPackage'd here rather than overlaid: overlay.nix is outside the deployctl gate's
       # allowlist, and only the guest needs this package.
       (callPackage ../pkgs/cua-driver { })
     ]);
@@ -360,11 +404,16 @@ in
         + "\n"
       );
 
-    nix.gc = {
-      automatic = true;
-      dates = "daily";
-      options = "--delete-older-than 14d";
-    };
+    # This box is the fleet substitute cache: services.nix-serve serves every
+    # valid path in the store, so the store *is* the cache.  GC stays enabled
+    # (home-manager core/nix sets nix.gc.automatic) — protection comes from
+    # GC roots instead: tools/gc-roots.sh stages --add-root links under
+    # $GC_ROOTS_DIR (registered in gcroots/auto), tools/chunk-build.py roots
+    # each heavy closure output as it builds, and scripts/publish-cache.sh
+    # commits the nightly sweep's roots only after every host built.  The
+    # 2026-12-31 wipe of 30K unrooted paths (the age cutoff did not help:
+    # daemon-built paths carry epoch atimes) is why published closures must
+    # carry roots, not just freshness.
 
     # /tmp here is disk-backed, so scratch state survives a reboot while everything that wrote it
     # (Xvnc :20, browsers, Hermes' bot-desktop screen env) died with the old boot.  The one that
@@ -517,7 +566,7 @@ in
       '';
     };
 
-    # Also kick the seed on `nixos-rebuild switch` (how deploy-ai applies changes) so a redeploy
+    # Also kick the seed on `nixos-rebuild switch` (how deployctl applies changes) so a redeploy
     # seeds without waiting for a reboot.  The activation script also runs inside the stage-1
     # initrd chroot at boot, where systemctl talks to initrd's systemd (which has no such unit);
     # the STAGE1 guard skips that pass and leaves boot seeding to the service above.
@@ -547,43 +596,17 @@ in
       openFirewall = true;
     };
 
-    # Publish eval-born .drv paths (VM-test fixtures like mini-tree.drv) into
-    # the store so nix-serve-ng above can serve them.  A Nix daemon never
-    # writes content for paths realized at eval time, and CI checks run
-    # --no-build, so a runner hits "path '…-mini-tree.drv' is not valid" on
-    # deploy-ai-live-deploy unless the .drv is already in the cache.  This
-    # timer direct-mode-evals every flake output at main tip (which writes
-    # .drv content into a scratch store) and imports new .drv files into the
-    # root store via `nix copy --to daemon` (builder cannot write /nix/store
-    # directly, but the daemon can).  Serial + memory-capped: this VM has 8 GB.
-    systemd.services.nix-drv-publish = {
-      description = "Direct-mode eval to publish eval-born .drvs to the nix cache";
-      serviceConfig = {
-        type = "oneshot";
-        user = "builder";
-      };
-      script = ''
-        set -u
-        REPO=/var/lib/nix-drv-publish/nixflakes
-        mkdir -p /var/lib/nix-drv-publish
-        if [ ! -d "$REPO/.git" ]; then
-          git clone https://git.pleunetowne.com/mitchpleune/nixflakes "$REPO"
-        else
-          git -C "$REPO" fetch origin main
-          git -C "$REPO" checkout main
-          git -C "$REPO" reset --hard origin/main
-        fi
-        PUBLISH_STORE=/var/lib/nix-drv-publish/store \
-          bash "$REPO/scripts/publish-eval-drvs.sh" "$REPO"
-      '';
-    };
-    systemd.timers.nix-drv-publish = {
-      wantedBy = [ "timers.target" ];
-      timerConfig = {
-        OnBootSec = "15m";
-        OnUnitActiveSec = "6h";
-      };
-    };
+    # Publishing eval-born .drv paths (VM-test fixtures like mini-tree.drv)
+    # and building every host toplevel is AGENT-DRIVEN, not timer-driven:
+    # the nightly Hermes cron launches scripts/publish-nightly.sh in a
+    # background terminal on this VM (log /home/builder/publish-nightly.log,
+    # killable mid-build).  A systemd timer doing the same every 6 h was
+    # removed because `builder` cannot stop an unattended multi-hour build
+    # between ticks, and OnBootSec=15m rebuilt on every reboot.  The sweep
+    # direct-mode-evals the nightly PR head into /var/lib/nix-drv-publish
+    # (builder-owned scratch store + flock) and imports .drvs via
+    # `nix copy --to daemon`; hosts then pull complete closures from
+    # nix-serve above and activate themselves (runners never build).
 
     system.stateVersion = "25.05";
   };

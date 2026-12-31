@@ -341,7 +341,7 @@ in
         type = types.str;
         default = "";
         description = ''
-          Host file `deploy-ai` writes just before it hands the switch to its transient unit: the
+          Host file `deployctl` writes just before it hands the switch to its transient unit: the
           commit that switch converges onto.  Provisioning runs inside that switch, and a patch
           deploy carries no `self.rev`, so this file is the only live answer during activation.
           Empty disables the read (hosts without a deploy gate).
@@ -371,7 +371,7 @@ in
         default = "/home/${cfg.userName}/deployed-commit";
         description = ''
           Guest file naming the live commit.  `buildvm-provision` writes it after it converges the
-          guest onto ai's tree; `deploy-ai --status` only reads it.
+          guest onto ai's tree; `deployctl --status` only reads it.
         '';
       };
 
@@ -513,7 +513,7 @@ in
         # A consumer's own known_hosts, cleared of the guest's entry.  Everyone sshes to
         # 127.0.0.1:<sshPort> with StrictHostKeyChecking=accept-new, which pins whatever it saw
         # first, and every graft pass replaces the guest's sshd host keys, so Hermes, root and
-        # deploy-ai would otherwise fail with "REMOTE HOST IDENTIFICATION HAS CHANGED" on the first
+        # deployctl would otherwise fail with "REMOTE HOST IDENTIFICATION HAS CHANGED" on the first
         # command after a reseed.  Only this entry goes: a consumer's other pins (the git host on
         # 2223, say) belong to it, not to the guest.
         drop_guest_host_key() {
@@ -575,7 +575,7 @@ in
 
           # Root inside the guest, authorized only with the keys ai's own root units hold.  The guest's
           # user has no sudo and its outbound key is not accepted here, so activation reaches root only
-          # through ai (deploy-ai / buildvm-provision), never from inside the guest.
+          # through ai (deployctl / buildvm-provision), never from inside the guest.
           ROOT_DIR="$MNT/root/.ssh"
           mkdir -p "$ROOT_DIR"
           : > "$ROOT_DIR/authorized_keys"
@@ -741,7 +741,7 @@ in
         # repoint leaves the previous snapshot unrooted and collectable again, so this costs the guest
         # one generation instead of a pile, and a tree stays alive as long as it is what the guest is
         # being asked to run.
-        GC_ROOT=/nix/var/nix/gcroots/deploy-ai
+        GC_ROOT=/nix/var/nix/gcroots/deployctl
         PIN="mkdir -p '$GC_ROOT' && ln -sfn '$SOURCE' '$GC_ROOT/source'"
         [ -n "$SECRETS_SRC" ] && PIN="$PIN && ln -sfn '$SECRETS_SRC' '$GC_ROOT/secrets'"
         if ! gssh_root "$PIN"; then
@@ -906,10 +906,10 @@ in
         fi
         echo "buildvm-provision: deployed is $REV; $WORK, its main and its working tree were left alone"
 
-        # The record `deploy-ai --status` reads as the guest's own view of what it runs.  Provisioning is
+        # The record `deployctl --status` reads as the guest's own view of what it runs.  Provisioning is
         # the only writer, so the answer always comes from the VM rather than from what ai hoped it ran.
         gssh "printf '%s\\n' '$REV' > '$TARGET_FILE'" \
-          || echo "buildvm-provision: could not write $TARGET_FILE; deploy-ai reports the guest as unknown" >&2
+          || echo "buildvm-provision: could not write $TARGET_FILE; deployctl reports the guest as unknown" >&2
 
         # Tell the agent what happened inside its own checkout: this unit's journal belongs to root on
         # ai, and the guest's own journal dies with the reboot below.  The file stays untracked,
@@ -928,7 +928,7 @@ Provisioning wrote this file; it is not part of the repository.
 
 Your checkout, 'main' and HEAD are where you left them: provisioning only tagged
 this commit.  Read what is deployed with 'git log -1 deployed', put your work on
-top of it with 'git rebase deployed', and send a diff with 'deploy-ai --submit'.
+top of it with 'git rebase deployed', and send a diff with 'deployctl --submit'.
 NOTE
 
         echo "buildvm-provision: guest converged to $SNAPSHOT and boots $BOOTED"

@@ -529,5 +529,12 @@
   ];
 
   nixflakes.home-manager.enable = false;
+  # CI deploys this host by copying the closure from the buildvm cache and running
+  # `deployctl --toplevel` over ssh: guarded switch, health poll, auto-rollback.
+  nixflakes.deploy = {
+    enable = true;
+    healthUnits = [ "loki" "incus" ];
+  };
+
   system.stateVersion = lib.mkForce "24.11";
 }

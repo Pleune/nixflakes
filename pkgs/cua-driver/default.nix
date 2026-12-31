@@ -15,7 +15,7 @@
 # Derivation and breaks eval-only checks (`nix flake check --no-build`).  The mirror keeps only
 # the Linux-relevant half: `cargoBuildFlags` builds `-p cua-driver`, whose workspace gates the
 # macOS/Windows crates behind cfg(target_os).  Unlike the flake-input variant this needs no
-# `flake.lock` change, so it can reach ai through the deploy-ai gate (top-level files outside
+# `flake.lock` change, so it can reach ai through the deployctl gate (top-level files outside
 # flake.nix are refused).
 {
   lib,

@@ -45,8 +45,15 @@ in
       ];
       trusted-users = [ "@wheel" ];
 
+      # The home binary cache (buildvm, signed with buildvm:FxGvss...) is tried
+      # FIRST on every host: the deploy architecture is "buildvm builds
+      # everything, hosts pull the closure from its cache and activate
+      # themselves" (see .forgejo/workflows/build.yaml and the nix-drv-publish
+      # timer in platforms/buildvm.nix).  cache.nixos.org stays as fallback
+      # (default substituters append after mkBefore).
+      substituters = lib.mkBefore [ "http://buildvm.home.pleunetowne.com:5000" ];
+
       extra-substituters = [
-        #"https://nix.pleunetowne.com"
         "https://nix-community.cachix.org"
         # CUDA binary caches (https://wiki.nixos.org/wiki/CUDA): cache.nixos-cuda.org is run by
         # the NixOS CUDA team; cache.flox.dev builds the release-cuda jobset daily against its
@@ -59,7 +66,7 @@ in
         "https://numtide.cachix.org"
       ];
       trusted-substituters = [
-        #"https://nix.pleunetowne.com"
+        "http://buildvm.home.pleunetowne.com:5000"
         "https://nix-community.cachix.org"
         "https://cache.nixos-cuda.org"
         "https://cache.flox.dev"

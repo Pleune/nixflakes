@@ -21,6 +21,12 @@ in
       system = "x86_64-linux";
     };
     config.cudaSupport = true;
+    # The ML GPU on this host is a NVIDIA T1000 (Turing TU117, compute capability
+    # 7.5).  Left unset, nixpkgs builds every architecture-specific capability
+    # (sm_75..sm_121), so onnxruntime compiled flash-attention/moe kernels for
+    # sm_90/100/120 that the T1000 cannot execute, and the multi-arch cicc
+    # fan-out OOM-killed the 8 GB buildvm.  Pin to the GPU we actually have.
+    config.cudaCapabilities = [ "7.5" ];
   };
 
   environment.systemPackages = with pkgs; [
@@ -152,5 +158,13 @@ in
   };
 
   nixflakes.makeUser = false;
+  # CI deploys this host by copying the closure from the buildvm cache and running
+  # `deployctl --toplevel` over ssh: guarded switch, health poll, auto-rollback.
+  nixflakes.deploy = {
+    enable = true;
+    bootPin = false;                      # LXC container: no ESP to pin
+    healthUnits = [ "immich-server" "immich-machine-learning" ];
+  };
+
   system.stateVersion = "24.11";
 }

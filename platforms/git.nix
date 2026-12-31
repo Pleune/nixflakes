@@ -158,5 +158,13 @@ in
   };
 
   nixflakes.makeUser = false;
+  # CI deploys this host by copying the closure from the buildvm cache and running
+  # `deployctl --toplevel` over ssh: guarded switch, health poll, auto-rollback.
+  nixflakes.deploy = {
+    enable = true;
+    bootPin = false;                      # LXC container: no ESP to pin
+    healthUnits = [ "forgejo" ];
+  };
+
   system.stateVersion = "24.11";
 }

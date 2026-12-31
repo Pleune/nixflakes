@@ -14,7 +14,7 @@ that cannot sudo.
 
 ## Decisions (confirmed with the user)
 
-- Apply path: plain `nixos-rebuild switch --flake .#buildvm` **inside the guest**; `deploy-ai`
+- Apply path: plain `nixos-rebuild switch --flake .#buildvm` **inside the guest**; `deployctl`
   stays host-side and unchanged in purpose.
 - Trigger: host-driven. `buildvm-install` keeps doing disk seeding + grafting while the VM is
   stopped; a **new `buildvm-provision.service` after `buildvm.service`** sshes in, switches,
@@ -82,7 +82,7 @@ Add to the same module as `pkgs.writeShellScript` + unit:
 - `after = [ "buildvm.service" ]`, `wantedBy = [ "multi-user.target" ]`, `Type = oneshot`,
   `RemainAfterExit = true`, `TimeoutStartSec = 45min`, `User = root`, runs as root because it
   reads the private key (never `ProtectHome`/`PrivateUsers`), ssh flags copied from
-  `pkgs/deploy-ai/deploy-ai.sh:246-249` at the time (the tool is `deploy-ai.py` now;
+  `pkgs/deployctl/deployctl.sh:246-249` at the time (the tool is `deployctl.py` now;
   `BatchMode=yes`,
   `StrictHostKeyChecking=accept-new`, `-p <sshPort>`, `-i <privateKeyPath>`).
 - Steps: wait for ssh on `127.0.0.1:<sshPort>`; read `git -C <workdir> rev-parse HEAD`; compare
@@ -136,12 +136,12 @@ Add to the same module as `pkgs.writeShellScript` + unit:
   `${private.secrets}`).
 - Live run on `ai` (you, or a supervised session): reseed per §9, boot, watch
   `journalctl -u buildvm-install -u buildvm -u buildvm-provision`, then check
-  `deploy-ai --status`, `nix flake show`, Hermes terminal, `nh`, `git remote -v`.
+  `deployctl --status`, `nix flake show`, Hermes terminal, `nh`, `git remote -v`.
 
 ## Non-goals
 
 - No VM agenix identity, no guest-side decryption of secrets, no wireguard for the guest.
-- No changes to `deploy-ai`, `hermes-agent`, or the `ai` gateway units beyond pointing
+- No changes to `deployctl`, `hermes-agent`, or the `ai` gateway units beyond pointing
   `privateKeyPath` at the agenix path.
 - No CI, no `--boot`/`deploy-rs` activation of the guest, no `nixos-rebuild --install-bootaloder`
   automation beyond what `switch` already does for the ESP.
@@ -149,7 +149,7 @@ Add to the same module as `pkgs.writeShellScript` + unit:
 ## Risks
 
 - Changing the guest's authorized key while an old guest filesystem is still on the disk means
-  `deploy-ai`/Hermes lose access until a reseed; a reseed is part of this change.
+  `deployctl`/Hermes lose access until a reseed; a reseed is part of this change.
 - `buildvm-install` gains a network dependency (mirror fetch) at boot. Mitigated by failing soft
   and by mirrors living outside the disk image.
 - The provision unit reboots the guest at boot time. It is idempotent via the marker, but a
@@ -166,7 +166,7 @@ Add to the same module as `pkgs.writeShellScript` + unit:
 - [x] T2 keypair grafted into `~builder/.ssh` (authorized_keys, id_ed25519, id_ed25519.pub).
       `provisionDir` and the `known_hosts` graft are gone: provisioning never talks to the git host.
 - [x] T3 first-time clones into the guest from sources already on `ai`: `nixflakes` from
-      `deploy-ai`'s mirror (`/var/lib/deploy-ai/repo`), `secrets` as a plain copy of the tree `ai`
+      `deployctl`'s mirror (`/var/lib/deployctl/repo`), `secrets` as a plain copy of the tree `ai`
       evaluated (`provision.secretsSource = private`).  No mirrors under `/var/lib/buildvm/repos`,
       no network at seed time; `origin` is still the real URL.  (Changed during implementation from
       the `repos = { name, mirror, origin }` design above.)
@@ -189,7 +189,7 @@ open` / `This private key will be ignored` → `Permission denied (publickey)`, 
 group cannot make a shared key usable.
 
 - The agenix secret is the **guest's outbound identity**: `0600 root`, grafted into
-  `~builder/.ssh/id_ed25519`, and used by root's `deploy-ai`.
+  `~builder/.ssh/id_ed25519`, and used by root's `deployctl`.
 - `buildvm-install` generates one keypair per host consumer under `loginKeysDir`
   (`/var/lib/buildvm/keys/<name>/id_ed25519`, `loginKeys` attrset with `owner`/`group`), chowns each to
   its owner, and appends every public half plus the guest's public half to `~builder/.ssh/authorized_keys`.

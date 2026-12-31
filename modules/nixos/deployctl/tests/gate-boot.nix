@@ -7,7 +7,7 @@
 # to the running generation's *exact* entry id — the `nixos-*` glob NixOS writes at boot is not
 # a pin, it just means "whatever is newest", which is exactly what a rollback must avoid.
 testers.nixosTest {
-  name = "deploy-ai-gate-boot";
+  name = "deployctl-gate-boot";
 
   nodes.gate =
     { ... }:
@@ -20,10 +20,10 @@ testers.nixosTest {
       virtualisation.useEFIBoot = true;
       virtualisation.memorySize = 1024;
 
-      nixflakes.deploy-ai = {
+      nixflakes.deployctl = {
         enable = true;
         deployedSource = "${./../../../..}";
-        deployedCommit = "deploy-ai-gate-test";
+        deployedCommit = "deployctl-gate-test";
         publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP0000000000000000000000000000000000000000 gate-boot-test";
         healthUnits = [ "nothing-probes-here.service" ];
         healthUrl = "http://127.0.0.1:9/health";
@@ -34,16 +34,16 @@ testers.nixosTest {
     gate.start()
     gate.wait_for_unit("multi-user.target")
 
-    gate.succeed("deploy-ai --status > /tmp/status.txt || true")
+    gate.succeed("deployctl --status > /tmp/status.txt || true")
     gate.execute("cat /tmp/status.txt")
     gate.succeed("grep -q '^ *system ' /tmp/status.txt")
 
     # A lock whose holder is gone must not wedge every later deploy.
-    gate.succeed("mkdir -p /var/lib/deploy-ai/lock && echo 999999 > /var/lib/deploy-ai/lock/pid")
-    gate.succeed("deploy-ai --vet </dev/null > /dev/null 2>&1 || true")
+    gate.succeed("mkdir -p /var/lib/deployctl/lock && echo 999999 > /var/lib/deployctl/lock/pid")
+    gate.succeed("deployctl --vet </dev/null > /dev/null 2>&1 || true")
     gate.succeed(
-        "test ! -e /var/lib/deploy-ai/lock/pid "
-        "|| ! kill -0 $(cat /var/lib/deploy-ai/lock/pid) 2>/dev/null"
+        "test ! -e /var/lib/deployctl/lock/pid "
+        "|| ! kill -0 $(cat /var/lib/deployctl/lock/pid) 2>/dev/null"
     )
 
     # Confirm: the loader default must become the running generation's entry id exactly.
@@ -56,7 +56,7 @@ testers.nixosTest {
         'printf "title Gate test\\nlinux $X/kernel\\ninitrd $X/initrd\\noptions init=$X/init\\n" '
         '> /boot/loader/entries/nixos-gate-test.conf'
     )
-    gate.succeed("deploy-ai --confirm-boot")
+    gate.succeed("deployctl --confirm-boot")
     gate.succeed(
         "grep '^default' /boot/loader/loader.conf | grep -q 'nixos-' "
         "&& ! grep -q '^default nixos-\\*' /boot/loader/loader.conf"

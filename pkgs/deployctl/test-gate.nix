@@ -10,7 +10,7 @@
   gateModule ? ./gate.nix,
 }:
 let
-  # Stands in for `sudo -n /run/current-system/sw/bin/deploy-ai ...`, recording what it was handed.
+  # Stands in for `sudo -n /run/current-system/sw/bin/deployctl ...`, recording what it was handed.
   stub = pkgs.writeShellScriptBin "stub-sudo" ''
     printf '%s\n' "$@" > "$GATE_TEST_LOG"
   '';
@@ -20,11 +20,11 @@ let
   # Built with no sudoPath, so the path baked into it is the one a real host gets.
   gateDefault = pkgs.callPackage gateModule { };
 in
-pkgs.runCommand "deploy-ai-gate-test"
+pkgs.runCommand "deployctl-gate-test"
   { nativeBuildInputs = [ pkgs.bash pkgs.gnugrep ]; }
   ''
     mkdir -p "$out"
-    gate=${gate}/bin/deploy-ai-gate
+    gate=${gate}/bin/deployctl-gate
     log="$PWD/argv.log"
 
     bash -n "$gate"
@@ -37,7 +37,7 @@ pkgs.runCommand "deploy-ai-gate-test"
     run() {
       : > "$log"
       rc=0
-      # Both streams: the gate answers refusals on stderr, and deploy-ai's own output would be
+      # Both streams: the gate answers refusals on stderr, and deployctl's own output would be
       # stdout, and neither should reach the test's own report.
       err=$(env GATE_TEST_LOG="$log" "$@" 2>&1) || rc=$?
     }
@@ -82,11 +82,11 @@ pkgs.runCommand "deploy-ai-gate-test"
       esac
     }
 
-    target=/run/current-system/sw/bin/deploy-ai
+    target=/run/current-system/sw/bin/deployctl
 
     # The default sudo path is the setuid copy, not the store path: sshd's PATH resolves `sudo` to a
     # read-only store copy whose lack of the setuid bit makes sudo refuse every command.
-    default_gate=${gateDefault}/bin/deploy-ai-gate
+    default_gate=${gateDefault}/bin/deployctl-gate
     if grep -qF '/run/wrappers/bin/sudo' "$default_gate" && grep -qF 'exec "$SUDO" -n' "$default_gate"; then
       echo "ok   - the default gate execs the setuid copy of sudo"
       pass=$((pass + 1))
@@ -97,63 +97,63 @@ pkgs.runCommand "deploy-ai-gate-test"
     fi
 
     # sshd's login-shell wiring: `-c <command>`.
-    run "$gate" -c 'deploy-ai --status'
+    run "$gate" -c 'deployctl --status'
     expect_argv "login shell -c reaches sudo with the flag" "-n
 $target
 --status"
 
-    run "$gate" -c 'deploy-ai --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --list'
+    run "$gate" -c 'deployctl --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --list'
     expect_argv "one command string is split into argv" "-n
 $target
 --repo
 ssh://builder@127.0.0.1:2224/home/builder/nixflakes
 --list"
 
-    run "$gate" -c 'deploy-ai --submit'
+    run "$gate" -c 'deployctl --submit'
     expect_argv "--submit is passed through, stdin left to sshd" "-n
 $target
 --submit"
 
-    run "$gate" -c 'deploy-ai'
-    expect_argv "a bare deploy-ai runs, and prints its usage" "-n
+    run "$gate" -c 'deployctl'
+    expect_argv "a bare deployctl runs, and prints its usage" "-n
 $target"
 
     # A ForceCommand wiring: the client command lives in the environment, and wins over $2.
-    run env SSH_ORIGINAL_COMMAND='deploy-ai --vet' "$gate" -c 'ls /'
+    run env SSH_ORIGINAL_COMMAND='deployctl --vet' "$gate" -c 'ls /'
     expect_argv "SSH_ORIGINAL_COMMAND beats -c" "-n
 $target
 --vet"
 
-    run env SSH_ORIGINAL_COMMAND='deploy-ai --status' "$gate"
+    run env SSH_ORIGINAL_COMMAND='deployctl --status' "$gate"
     expect_argv "SSH_ORIGINAL_COMMAND alone" "-n
 $target
 --status"
 
     # What must never reach sudo.
     run "$gate" -c 'ls /'
-    expect_refused "an arbitrary command is refused" "only 'deploy-ai ...' is accepted here"
+    expect_refused "an arbitrary command is refused" "only 'deployctl ...' is accepted here"
 
     run "$gate"
-    expect_refused "an interactive session is refused" "only 'deploy-ai ...' is accepted here"
+    expect_refused "an interactive session is refused" "only 'deployctl ...' is accepted here"
 
     # sshd runs a tty session as `-c <the login shell>`, so the gate's own path arrives this way.
-    run "$gate" -c '/run/current-system/sw/bin/deploy-ai-gate'
-    expect_refused "the login shell itself is refused" "only 'deploy-ai ...' is accepted here"
+    run "$gate" -c '/run/current-system/sw/bin/deployctl-gate'
+    expect_refused "the login shell itself is refused" "only 'deployctl ...' is accepted here"
 
-    run "$gate" -c 'deploy-ai --status; echo pwned'
+    run "$gate" -c 'deployctl --status; echo pwned'
     expect_refused "a chained command is refused" "refusing a command containing ';'"
 
-    # `deploy-ai;` is not a deploy-ai invocation, so it is refused before the metacharacter scan.
-    run "$gate" -c 'deploy-ai; id'
-    expect_refused "a chained command after a bare deploy-ai is refused" "only 'deploy-ai ...' is accepted here"
+    # `deployctl;` is not a deployctl invocation, so it is refused before the metacharacter scan.
+    run "$gate" -c 'deployctl; id'
+    expect_refused "a chained command after a bare deployctl is refused" "only 'deployctl ...' is accepted here"
 
-    run "$gate" -c 'deploy-ai --ref main && reboot'
+    run "$gate" -c 'deployctl --ref main && reboot'
     expect_refused "a background/chained command is refused" "refusing a command containing '&'"
 
-    run "$gate" -c 'deploy-ai --repo $(evil)'
+    run "$gate" -c 'deployctl --repo $(evil)'
     expect_refused "command substitution is refused" "refusing a command containing '$'"
 
-    run "$gate" -c 'deploy-ai --ref main | tee /dev/null'
+    run "$gate" -c 'deployctl --ref main | tee /dev/null'
     expect_refused "a pipe is refused" "refusing a command containing '|'"
 
     echo "gate: $pass passed, $fail failed"

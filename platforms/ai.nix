@@ -20,7 +20,7 @@ let
   # modules/nixos/virtualisation/buildvm defaults the rest.
   #
   # One ai <-> buildvm keypair, and it is the *guest's* identity: agenix decrypts the private half to
-  # the root-owned 0600 `privateKeyPath`, root's deploy-ai uses it to reach the gate, and
+  # the root-owned 0600 `privateKeyPath`, root's deployctl uses it to reach the gate, and
   # buildvm-install grafts it into the guest as builder's outbound key.  ssh ignores a private key
   # another user can read, so host users who ssh *in* get keypairs generated under `loginKeys`.
   #
@@ -438,7 +438,7 @@ in
       # "nixos-rebuild switch".  An effective rebuild needs root, so anchor on sudo: real
       # invocations still floor, prose mentions pass.  Password piping to sudo is hardlined
       # separately, and remote-root rebuilds are impossible from here (root ssh is denied; the
-      # deploy-ai gate is the only route).
+      # deployctl gate is the only route).
       approvals.deny = [
         "mkfs*"
         "wipefs*"
@@ -635,7 +635,7 @@ in
 
   age.secrets."ai_buildvm_id_ed25519" = {
     file = "${private.secrets}/ai_buildvm_id_ed25519.age";
-    # Grafted into the guest as the build user's outbound identity, and used by root's deploy-ai.  ssh
+    # Grafted into the guest as the build user's outbound identity, and used by root's deployctl.  ssh
     # drops any private key another user can read, so this stays root-only; the host consumers that are
     # not root (Hermes) get keypairs buildvm-install generates for them.
     owner = "root";
@@ -668,7 +668,7 @@ in
   #   sudo -u hermes signal-cli --data-dir /var/lib/signal-cli link -n "HermesAgent"
   # Until it is linked the daemon exits ("no accounts registered") and systemd retries.  Note the
   # retries do NOT make the switch harmless: switch-to-configuration reports ANY failed unit
-  # restart as exit 4 and deploy-ai records the switch as failed (that is how a removed long
+  # restart as exit 4 and deployctl records the switch as failed (that is how a removed long
   # option -- `--datadir` no longer parses in signal-cli 0.14.x, which renamed it to `--data-dir` --
   # sat broken for days and left the deploy record stale).  Keep the daemon healthy; healthUnits
   # deliberately excludes it so an unlinked device cannot fail the post-switch probe.
@@ -714,11 +714,11 @@ in
       owner = "hermes";
       group = "hermes";
     };
-    # deploy-ai's own pair, root-owned because root runs it.  Not `privateKeyPath`: that key
-    # authenticates the guest *outbound*.  deploy-ai reaches the VM with a key of its own, and only ever
+    # deployctl's own pair, root-owned because root runs it.  Not `privateKeyPath`: that key
+    # authenticates the guest *outbound*.  deployctl reaches the VM with a key of its own, and only ever
     # as its ordinary user: the gate reads what the VM runs and switches nothing there, so this key gets
     # no root login -- a switch of the guest is `buildvm-provision`'s job, running as root inside it.
-    loginKeys.deploy-ai = {
+    loginKeys.deployctl = {
       guestRoot = false;
     };
     sshPort = guestPort;
@@ -744,9 +744,9 @@ in
       origin = guestOrigin;
       targetCommit = deployedCommit;
       # A patch deploy has no `self.rev`; this is what names its commit to provisioning while the
-      # switch it triggers is still running.  `deploy-ai` writes it before handing the switch to its
+      # switch it triggers is still running.  `deployctl` writes it before handing the switch to its
       # transient unit and removes it once the new system is recorded.
-      gatePendingFile = "/var/lib/deploy-ai/pending-commit";
+      gatePendingFile = "/var/lib/deployctl/pending-commit";
       # The secrets tree ai itself evaluated, streamed into the guest and passed as --override-input
       # so the guest switch never fetches the secrets input at all.
       secretsDir = "/home/${guestUser}/secrets";
@@ -756,28 +756,28 @@ in
 
   # ── The deploy gate ───────────────────────────────────────────────────────────────
   # The agent's only route onto this host's system.  There is no repository on ai, so either the
-  # gate is told which one to read (`deploy-ai --repo <url> --ref <rev>`, for the operator) or the
-  # agent sends a patch of the deployed tree (`deploy-ai --submit`, read from stdin).  Both
+  # gate is told which one to read (`deployctl --repo <url> --ref <rev>`, for the operator) or the
+  # agent sends a patch of the deployed tree (`deployctl --submit`, read from stdin).  Both
   # reconstruct a candidate root-side, require every changed path inside `allowlist` and outside
   # `denylist`, and leave everything else byte-identical to the source the running system came
   # from.  Both build ai's system here, capped by `buildMaxJobs`, health-probe, switch, and roll back
   # automatically if the probes go red; the build VM takes the same tree when provisioning rebuilds it
   # inside itself.  The reboot guard is armed immediately before the switch so a long failing build
-  # cannot leave a reboot pending.  See pkgs/deploy-ai/deploy-ai.py.
+  # cannot leave a reboot pending.  See pkgs/deployctl/deployctl.py.
   # What Hermes loads from `/etc/hermes-skills` (`skills.external_dirs` above).  One directory per
   # skill, and the file is the repo's own, so the deployment notes the agent reads cannot drift away
   # from the tool they describe; a switch moves both at once.  It is a symlink into the store, so it
   # is read-only — the agent writes its own skills under `$HERMES_HOME/skills` instead.
-  environment.etc."hermes-skills/deploy-ai/SKILL.md".source = root + /pkgs/deploy-ai/SKILL.md;
+  environment.etc."hermes-skills/deployctl/SKILL.md".source = root + /pkgs/deployctl/SKILL.md;
   environment.etc."hermes-skills/minecraft-mod-depcheck".source = root + /skills/minecraft-mod-depcheck;
 
-  nixflakes.deploy-ai = {
+  nixflakes.deployctl = {
     enable = true;
     publicKey = guestPublicKey;
     deployedSource = deployedSource;
     deployedCommit = deployedCommit;
-    buildKey = config.nixflakes.virtualisation.buildvm.loginKeys.deploy-ai.path;
-    # What deploy-ai calls healthy on this box.  The gateway's API server is the only health surface
+    buildKey = config.nixflakes.virtualisation.buildvm.loginKeys.deployctl.path;
+    # What deployctl calls healthy on this box.  The gateway's API server is the only health surface
     # worth gating a switch on here: `/health` answers 200 unauthenticated
     # (hermes-agent/gateway/platforms/api_server.py:1555, handler :2266), the dashboard answers on
     # `/api/health` at 9119 and the WebUI at 8787, and none of them has an `/api/v1/health`.  The

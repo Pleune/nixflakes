@@ -19,7 +19,7 @@ from support import DeployWorld, World, outcome, refusal
 
 class TestDeployRoad(DeployWorld):
     def setup_method(self):
-        super().setup_method(DEPLOY_AI_ALLOWLIST="platforms/\nflake.lock\n")
+        super().setup_method(DEPLOYCTL_ALLOWLIST="platforms/\nflake.lock\n")
         self.repo, self.deployed = self.origin(
             **{"flake.nix": "{}\n", "platforms/buildvm.nix": "one\n"})
 
@@ -45,7 +45,7 @@ class TestDeployRoad(DeployWorld):
         # The build shares ai with the api server, so it must be capped, not nix's own default.
         assert (self.saw("--max-jobs 2"))
         assert (self.saw("systemctl reboot --when +60m"))  # the guard, armed before the switch
-        assert (self.saw("systemd-run --unit=deploy-ai-switch --wait --collect"))
+        assert (self.saw("systemd-run --unit=deployctl-switch --wait --collect"))
         assert (self.saw("--switch-toplevel /nix/store/new-system"))
         assert (self.saw("shutdown -c"))           # stood down once health passed: logind's cancel
         assert (not self.saw("systemctl cancel"))  # the job-cancel verb: succeeds but cancels nothing
@@ -106,6 +106,36 @@ class TestDeployRoad(DeployWorld):
         assert (not self.saw("systemd-run"))
         assert (Path(self.tool.state, "commit").read_text().strip() == self.deployed)
 
+    def test_a_degraded_switch_units_failed_but_relinked_lets_health_decide(self):
+        # switch-to-configuration exits 4 after relinking /run/current-system when units failed:
+        # the new system IS running.  deployctl must not call that a plain failure — health (not
+        # the exit code) decides, so an unhealthy degraded switch rolls back like any other.
+        self.revise(self.repo, **{"platforms/buildvm.nix": "two\n"})
+        os.remove(Path(self.tool.boot_entries, "nixos-old.conf"))
+        os.remove(Path(self.tool.boot_entries, "nixos-new.conf"))
+        self.switch_rc = 4
+        self.after_switch_healthy = False
+        verdict, _out, err = self.deploy()
+        assert (verdict is None)
+        assert ("units failed; the new system is linked and running" in err)
+        assert ("never became healthy; switching back" in err)
+        assert ("was rolled back" in err)
+        assert (self.saw(os.path.join(self.gen_old, "bin", "switch-to-configuration") + " switch"))
+        assert (Path(self.tool.state, "toplevel").read_text().strip() == self.gen_old)
+        assert (self.profile_links == [self.gen_old])   # the degraded generation purged
+
+    def test_a_degraded_switch_that_is_still_healthy_is_applied(self):
+        # Units that failed inside a degraded switch while the health gate passes (e.g. a scratch
+        # helper unit) must NOT force a rollback — the gate is the arbiter, not the exit code.
+        self.revise(self.repo, **{"platforms/buildvm.nix": "two\n"})
+        os.remove(Path(self.tool.boot_entries, "nixos-old.conf"))
+        os.remove(Path(self.tool.boot_entries, "nixos-new.conf"))
+        self.switch_rc = 4
+        verdict, _out, _err = self.deploy()
+        assert (verdict == "applied")
+        assert (self.profile_links == [self.gen_old, self.TOPLEVEL])
+        assert (Path(self.tool.state, "toplevel").read_text().strip() == self.TOPLEVEL)
+
     def test_a_current_system_that_is_already_unhealthy_refuses_before_armed(self):
         self.revise(self.repo, **{"platforms/buildvm.nix": "two\n"})
         self.healthy = False
@@ -163,7 +193,7 @@ class TestDeployRoad(DeployWorld):
         verdict, _out, err = self.deploy()
         assert (verdict is None)
         assert ("modules/nixos/x.nix" in err)
-        assert ("outside the deploy-ai allowlist" in err)
+        assert ("outside the deployctl allowlist" in err)
         assert ("platforms/" in err)  # the refusal names where the change is allowed
         assert (not self.saw("nix build"))
 
@@ -197,7 +227,7 @@ class TestTrust(DeployWorld):
     HOST = "https://git.pleunetowne.com/mitchpleune/nixflakes.git"
 
     def setup_method(self):
-        super().setup_method(DEPLOY_AI_ALLOWLIST="platforms/\n")
+        super().setup_method(DEPLOYCTL_ALLOWLIST="platforms/\n")
         self.repo, _deployed = self.origin(
             **{"flake.nix": "{}\n", "platforms/buildvm.nix": "one\n"})
         self.tip = self.revise(self.repo, **{"platforms/buildvm.nix": "two\n"})
@@ -254,7 +284,7 @@ class TestGuestAndLock(World):
         assert (not os.path.isdir(lock))
 
     def test_a_live_deployer_still_holds_the_lock(self):
-        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)  # deploy-ai"])
+        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)  # deployctl"])
         try:
             tool = self.tool
             lock = os.path.join(tool.state, "lock")
@@ -262,7 +292,7 @@ class TestGuestAndLock(World):
             Path(lock, "pid").write_text(f"{holder.pid}\n")
             with refusal() as message:
                 tool.acquire_lock()
-            assert ("another deploy-ai is running" in message.getvalue())
+            assert ("another deployctl is running" in message.getvalue())
         finally:
             holder.kill()
             holder.wait()
@@ -283,12 +313,15 @@ class TestSwitchTail(World):
         assert ("default nixos-old.conf" in Path(tool.boot_conf).read_text())
         assert (Path(tool.state, "commit").read_text().strip() == "a" * 40)
 
-    def test_a_failed_activation_repins_the_old_generation_and_keeps_the_guard(self):
+    def test_a_degraded_activation_switches_back_and_stands_the_guard_down(self):
         tool = self.tool
         tool.toplevel = self.TOPLEVEL
         Path(tool.state, "commit").write_text("a" * 40 + "\n")
         Path(tool.state, "toplevel").write_text(self.gen_old + "\n")
-        self.switch_rc = 1                    # switch-to-configuration itself broke mid-activate
+        Path(tool.state, "rollback-previous").write_text(self.gen_old + "\n")
+        os.remove(Path(tool.boot_entries, "nixos-old.conf"))
+        os.remove(Path(tool.boot_entries, "nixos-new.conf"))
+        self.switch_rc = 4                    # units failed after the profile was set
         self.after_switch_healthy = False     # the machine stays dead after it
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -296,9 +329,13 @@ class TestSwitchTail(World):
                 tool.switch_with_guards("b" * 40)
             except SystemExit:
                 pass
-        assert ("unhealthy after the failed switch" in err.getvalue())
-        assert ("switch unit exit 1" in err.getvalue())
-        # The activation broke halfway, so the guard's own reboot is the rollback: it stays armed,
-        # and the pin was moved back to the previous generation.
-        assert (not self.saw("shutdown -c"))
-        assert ("default nixos-old.conf" in Path(tool.boot_conf).read_text())
+        # The exit code is not the verdict: /run/current-system points at the toplevel, so the
+        # new system IS running and the health gate decides — here it fails, and the rollback
+        # switch-back runs for real, purging the bad generation and standing the guard down.
+        assert ("units failed; the new system is linked and running" in err.getvalue())
+        assert ("never became healthy; switching back" in err.getvalue())
+        assert ("was rolled back" in err.getvalue())
+        assert (self.saw(os.path.join(self.gen_old, "bin", "switch-to-configuration") + " switch"))
+        assert (self.running == self.gen_old)
+        assert (self.saw("shutdown -c"))
+        assert (not os.path.exists(self.schedule_path))

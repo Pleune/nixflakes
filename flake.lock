@@ -643,11 +643,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798256166,
-        "narHash": "sha256-R8OFRSoSszKjPkB/2dzctH+hZgkhhlvtMMITof7yceg=",
+        "lastModified": 1798610008,
+        "narHash": "sha256-qbrCeTFsH7okaczyQ1NIMvHBq2I7tJF0H0CgvT+Knc4=",
         "ref": "refs/heads/main",
-        "rev": "735b6713358f331f09b6b97c4d94f0dc9942c73b",
-        "revCount": 22,
+        "rev": "2521bcf4be2a8604e8481ff910073512cd12a985",
+        "revCount": 23,
         "type": "git",
         "url": "https://git.pleunetowne.com/mitchpleune/secrets.git"
       },

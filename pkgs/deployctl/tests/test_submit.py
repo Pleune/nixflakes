@@ -17,10 +17,10 @@ from support import DeployWorld, captured, patch_input, refusal, row
 
 class TestSubmitRoad(DeployWorld):
     def setup_method(self):
-        super().setup_method(DEPLOY_AI_ALLOWLIST="platforms/\npkgs/\n",
-                             DEPLOY_AI_DENY_FILE="pkgs/deploy-ai/\n",
-                             DEPLOY_AI_SUBMIT_MAX_BYTES_FILE="10000",
-                             DEPLOY_AI_POLICY_FILE="abc123")
+        super().setup_method(DEPLOYCTL_ALLOWLIST="platforms/\npkgs/\n",
+                             DEPLOYCTL_DENY_FILE="pkgs/deployctl/\n",
+                             DEPLOYCTL_SUBMIT_MAX_BYTES_FILE="10000",
+                             DEPLOYCTL_POLICY_FILE="abc123")
         self.tool.vet_only = False   # main sets this per verb; scenarios say which one they run
         self.repo, self.deployed = self.origin(
             **{"flake.nix": "{}\n", "platforms/buildvm.nix": "one\n"})
@@ -74,16 +74,16 @@ class TestSubmitRoad(DeployWorld):
         sha = self.revise(self.repo, **{"modules/nixos/x.nix": "x\n"})
         verdict, out, err = self.submit(self.patch_of(sha))
         assert (verdict is None)
-        assert ("modules/nixos/x.nix" in err and "outside the deploy-ai allowlist" in err)
+        assert ("modules/nixos/x.nix" in err and "outside the deployctl allowlist" in err)
         assert ("result: refused" in err)
         # Rows land in order: the checks that passed printed, the one that refused did not.
         assert ("applies" in out and "scope" not in out)
 
     def test_a_patch_touching_the_gate_refuses_even_inside_the_allowlist(self):
-        sha = self.revise(self.repo, **{"pkgs/deploy-ai/deploy-ai.py": "sneaky\n"})
+        sha = self.revise(self.repo, **{"pkgs/deployctl/deployctl.py": "sneaky\n"})
         verdict, out, err = self.submit(self.patch_of(sha))
         assert (verdict is None)
-        assert ("pkgs/deploy-ai/deploy-ai.py" in err)
+        assert ("pkgs/deployctl/deployctl.py" in err)
         assert ("scope" in out and "denylist" not in out)  # scope held; the denylist refused
 
     def test_a_patch_that_moves_the_policy_is_refused_as_out_of_band(self):
@@ -140,10 +140,10 @@ class TestDeployedBaseCache(DeployWorld):
     """
 
     def setup_method(self):
-        super().setup_method(DEPLOY_AI_ALLOWLIST="platforms/\n",
-                             DEPLOY_AI_DENY_FILE="pkgs/deploy-ai/\n",
-                             DEPLOY_AI_SUBMIT_MAX_BYTES_FILE="10000",
-                             DEPLOY_AI_POLICY_FILE="abc123")
+        super().setup_method(DEPLOYCTL_ALLOWLIST="platforms/\n",
+                             DEPLOYCTL_DENY_FILE="pkgs/deployctl/\n",
+                             DEPLOYCTL_SUBMIT_MAX_BYTES_FILE="10000",
+                             DEPLOYCTL_POLICY_FILE="abc123")
         self.tool.vet_only = False
         self.repo, self.deployed = self.origin(
             **{"flake.nix": "{}\n", "platforms/buildvm.nix": "one\n"})

@@ -1,8 +1,8 @@
-"""Shared harness for deploy-ai's scenario tests.
+"""Shared harness for deployctl's scenario tests.
 
 The tool reads every guard path from the environment, so tests need no VM, no secrets, and no
 root: they run against synthetic trees in a temp dir.  ``conftest.py`` puts this directory on
-``sys.path``; ``HERE`` is the package dir that holds ``deploy-ai.py``.
+``sys.path``; ``HERE`` is the package dir that holds ``deployctl.py``.
 
 ``World`` is the scenario harness: real git and tar run for real (a scenario really fetches,
 archives, diffs, and reconstructs), while nix/ssh/curl/systemctl/systemd-run are answered by one
@@ -25,9 +25,9 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
-SPEC = importlib.util.spec_from_file_location("deploy_ai", HERE / "deploy-ai.py")
-deploy_ai = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(deploy_ai)
+SPEC = importlib.util.spec_from_file_location("deployctl", HERE / "deployctl.py")
+deployctl = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(deployctl)
 
 
 def sh(argv: list[str], cwd: str | None = None) -> str:
@@ -106,68 +106,75 @@ class Result:
 
 
 class TempBase:
-    """Every test gets its own state dir and policy files, so nothing reads `/etc/deploy-ai`."""
+    """Every test gets its own state dir and policy files, so nothing reads `/etc/deployctl`."""
 
     def setup_method(self):
         self._cleanup = []
-        self._saved_wrapper = deploy_ai.GATE_WRAPPER
+        self._saved_wrapper = deployctl.GATE_WRAPPER
         # The switch unit re-enters through the system wrapper; tests have no profile, so point
         # the wrapper at this interpreter -- anything executable stands in for the installed gate.
-        deploy_ai.GATE_WRAPPER = sys.executable
+        deployctl.GATE_WRAPPER = sys.executable
 
     def teardown_method(self):
         for undo in reversed(self._cleanup):
             undo()
         if getattr(self, "root", None):
             shutil.rmtree(self.root, ignore_errors=True)
-        deploy_ai.GATE_WRAPPER = self._saved_wrapper
+        deployctl.GATE_WRAPPER = self._saved_wrapper
 
-    def make_tool(self, **files: str) -> deploy_ai.DeployAI:
-        root = tempfile.mkdtemp(prefix="deploy-ai-test.")
+    def make_tool(self, **files: str) -> deployctl.DeployCtl:
+        root = tempfile.mkdtemp(prefix="deployctl-test.")
         self._cleanup.append(lambda: shutil.rmtree(root, ignore_errors=True))
         state = os.path.join(root, "state")
         os.makedirs(state)
         env = {
-            "DEPLOY_AI_STATE": state,
-            "DEPLOY_AI_ALLOWLIST": os.path.join(root, "allowlist"),
-            "DEPLOY_AI_DENY_FILE": os.path.join(root, "denylist"),
-            "DEPLOY_AI_MAX_JOBS": os.path.join(root, "build-max-jobs"),
-            "DEPLOY_AI_POLICY_FILE": os.path.join(root, "policy-digest"),
-            "DEPLOY_AI_SUBMIT_MAX_BYTES_FILE": os.path.join(root, "submit-max-bytes"),
-            "DEPLOY_AI_BASELINE": os.path.join(root, "baseline"),
-            "DEPLOY_AI_BASELINE_COMMIT": os.path.join(root, "deployed-commit"),
-            "DEPLOY_AI_INBOX": os.path.join(state, "inbox"),
-            "DEPLOY_AI_BUILD_KEY": os.path.join(root, "build-key"),
-            "DEPLOY_AI_HEALTH_UNITS": os.path.join(root, "health-units"),
-            "DEPLOY_AI_HEALTH_URL": os.path.join(root, "health-url"),
-            "DEPLOY_AI_TRUSTED_SOURCES": os.path.join(root, "trusted-sources"),
+            "DEPLOYCTL_STATE": state,
+            "DEPLOYCTL_ALLOWLIST": os.path.join(root, "allowlist"),
+            "DEPLOYCTL_DENY_FILE": os.path.join(root, "denylist"),
+            "DEPLOYCTL_MAX_JOBS": os.path.join(root, "build-max-jobs"),
+            "DEPLOYCTL_POLICY_FILE": os.path.join(root, "policy-digest"),
+            "DEPLOYCTL_SUBMIT_MAX_BYTES_FILE": os.path.join(root, "submit-max-bytes"),
+            "DEPLOYCTL_BASELINE": os.path.join(root, "baseline"),
+            "DEPLOYCTL_BASELINE_COMMIT": os.path.join(root, "deployed-commit"),
+            "DEPLOYCTL_INBOX": os.path.join(state, "inbox"),
+            "DEPLOYCTL_BUILD_KEY": os.path.join(root, "build-key"),
+            "DEPLOYCTL_HEALTH_UNITS": os.path.join(root, "health-units"),
+            "DEPLOYCTL_HEALTH_URL": os.path.join(root, "health-url"),
+            "DEPLOYCTL_TRUSTED_SOURCES": os.path.join(root, "trusted-sources"),
             # A fake ESP: the boot pin is the rollback, so tests need a loader.conf and entries
             # to pin and read.  `nixos-old` is the entry that boots the running toplevel.
-            "DEPLOY_AI_BOOT_CONF": os.path.join(root, "loader.conf"),
-            "DEPLOY_AI_BOOT_ENTRIES": os.path.join(root, "entries"),
-            "DEPLOY_AI_EFI_VARS": os.path.join(root, "efivars"),
-            "DEPLOY_AI_SYSTEM_PROFILE": os.path.join(root, "system-profile"),
+            "DEPLOYCTL_BOOT_CONF": os.path.join(root, "loader.conf"),
+            "DEPLOYCTL_BOOT_ENTRIES": os.path.join(root, "entries"),
+            "DEPLOYCTL_EFI_VARS": os.path.join(root, "efivars"),
+            "DEPLOYCTL_SYSTEM_PROFILE": os.path.join(root, "system-profile"),
+            # Host-local deploy knobs: the module writes these per platform; tests write them
+            # through `files=` when a scenario wants a probe, a pin opt-out, or a short guard.
+            "DEPLOYCTL_HEALTH_CMD": os.path.join(root, "health-cmd"),
+            "DEPLOYCTL_BOOT_PIN": os.path.join(root, "boot-pin"),
+            "DEPLOYCTL_GUARD_MINUTES_FILE": os.path.join(root, "guard-minutes"),
+            "DEPLOYCTL_HEALTH_RETRIES_FILE": os.path.join(root, "health-retries"),
+            "DEPLOYCTL_HEALTH_WAIT_FILE": os.path.join(root, "health-wait"),
         }
-        Path(env["DEPLOY_AI_BOOT_CONF"]).write_text("timeout 5\ndefault nixos-*\n")
-        os.makedirs(env["DEPLOY_AI_EFI_VARS"])   # empty: no overriding variable by default
-        entries = env["DEPLOY_AI_BOOT_ENTRIES"]
+        Path(env["DEPLOYCTL_BOOT_CONF"]).write_text("timeout 5\ndefault nixos-*\n")
+        os.makedirs(env["DEPLOYCTL_EFI_VARS"])   # empty: no overriding variable by default
+        entries = env["DEPLOYCTL_BOOT_ENTRIES"]
         os.makedirs(entries)
         for gen in ("old", "new"):
             Path(os.path.join(entries, f"nixos-{gen}.conf")).write_text(
                 f"title NixOS\noptions init=/nix/store/{gen}/init\n")
         # A host publishes what it considers healthy, so the tests start from a configured probe
         # (the gateway's real path) and override it when a case wants a broken one.
-        Path(env["DEPLOY_AI_HEALTH_UNITS"]).write_text(
+        Path(env["DEPLOYCTL_HEALTH_UNITS"]).write_text(
             "hermes-agent\nhermes-backend\nhermes-webui\n")
-        Path(env["DEPLOY_AI_HEALTH_URL"]).write_text("http://127.0.0.1:8642/health\n")
+        Path(env["DEPLOYCTL_HEALTH_URL"]).write_text("http://127.0.0.1:8642/health\n")
         # A key that exists, so probes are about what the VM answers rather than a file no test
         # created; the case that wants a missing key removes it.
-        Path(env["DEPLOY_AI_BUILD_KEY"]).write_text("not a real key\n")
+        Path(env["DEPLOYCTL_BUILD_KEY"]).write_text("not a real key\n")
         for name, content in files.items():
             Path(env[name]).write_text(content)
-        os.makedirs(env["DEPLOY_AI_BASELINE"])
+        os.makedirs(env["DEPLOYCTL_BASELINE"])
         self.root = root
-        return deploy_ai.DeployAI(env)
+        return deployctl.DeployCtl(env)
 
     def sibling(self, name: str) -> str:
         """A temp path beside the tool's own files, so trees never nest inside each other."""
@@ -181,7 +188,7 @@ class World(TempBase):
 
     TOPLEVEL = "/nix/store/new-system"  # what the fake `nix build` prints
 
-    def setup_method(self, **files) -> deploy_ai.DeployAI:
+    def setup_method(self, **files) -> deployctl.DeployCtl:
         super().setup_method()
         self.tool = self.make_tool(**files)
         self.calls: list[str] = []
@@ -198,7 +205,7 @@ class World(TempBase):
         self.schedule_path = os.path.join(self.root, "shutdown-scheduled")
         self.tool.shutdown_schedule = self.schedule_path
         self.cancel_failures = 0      # cancel attempts to fail first (a mid-switch logind restart)
-        self.pending_at_switch = ""   # /var/lib/deploy-ai/pending-commit as the switch saw it
+        self.pending_at_switch = ""   # /var/lib/deployctl/pending-commit as the switch saw it
         self.switch_rc = 0
         self.rollback_rc = 0
         self.boot_installs = True     # whether `switch-to-configuration boot` leaves an entry
@@ -212,29 +219,40 @@ class World(TempBase):
         self.running = self.gen_old
         Path(self.tool.boot_entries, "nixos-old.conf").write_text(
             f"title NixOS\noptions init={self.gen_old}/init\n")
-        self._saved_sleep = deploy_ai.time.sleep
-        deploy_ai.time.sleep = lambda _seconds: None  # the health-retry loop runs at test speed
-        self._saved_euid = deploy_ai.os.geteuid
-        deploy_ai.os.geteuid = lambda: 0              # the gate demands root
+        self._saved_sleep = deployctl.time.sleep
+        deployctl.time.sleep = lambda _seconds: None  # the health-retry loop runs at test speed
+        self._saved_euid = deployctl.os.geteuid
+        deployctl.os.geteuid = lambda: 0              # the gate demands root
         self.tool.current_system = lambda: self.running
         self.tool.run = self.dispatch
         return self.tool
 
     def teardown_method(self):
-        deploy_ai.time.sleep = self._saved_sleep
-        deploy_ai.os.geteuid = self._saved_euid
+        deployctl.time.sleep = self._saved_sleep
+        deployctl.os.geteuid = self._saved_euid
         super().teardown_method()
 
     def saw(self, needle: str) -> bool:
         """Whether the machine was asked to run something containing `needle`."""
         return any(needle in call for call in self.calls)
 
+    def deploy_toplevel(self) -> str:
+        """A real directory shaped like a system toplevel: `run_local` demands an executable
+        switcher inside it, and the dispatcher switches to the directory containing the switcher,
+        the way `nix copy`ed closures really land."""
+        toplevel = self.sibling("deploy-toplevel")
+        os.makedirs(os.path.join(toplevel, "bin"))
+        switcher = os.path.join(toplevel, "bin", "switch-to-configuration")
+        Path(switcher).write_text("#!/bin/sh\nexit 0\n")
+        os.chmod(switcher, 0o755)
+        return toplevel
+
     def stale_efi_default(self, entry: str) -> Path:
-        """Fabricate a LoaderEntryDefault efivar naming `entry`: efivarfs files are an 8-byte
-        attributes header followed by the UTF-16le value, and the loader obeys them over
+        """Fabricate a LoaderEntryDefault efivar naming `entry`: efivarfs files are a 4-byte
+        attributes word followed by the UTF-16le value, and the loader obeys them over
         loader.conf."""
-        path = Path(self.tool.efi_vars, f"LoaderEntryDefault-{deploy_ai.SYSTEMD_EFI_GUID}")
-        path.write_bytes(b"\x07\x00\x00\x00\x00\x00\x00\x00" + entry.encode("utf-16-le"))
+        path = Path(self.tool.efi_vars, f"LoaderEntryDefault-{deployctl.SYSTEMD_EFI_GUID}")
+        path.write_bytes(b"\x07\x00\x00\x00" + entry.encode("utf-16-le"))
         return path
 
     @property
@@ -331,7 +349,7 @@ class World(TempBase):
             self.running = toplevel
             self.healthy = self.after_switch_healthy
             return Result(self.switch_rc)
-        return deploy_ai.DeployAI.run(self.tool, argv, **kwargs)  # git/tar really run
+        return deployctl.DeployCtl.run(self.tool, argv, **kwargs)  # git/tar really run
 
 
 class DeployWorld(World):

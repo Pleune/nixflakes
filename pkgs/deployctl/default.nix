@@ -3,7 +3,7 @@
 #
 # The tool is a single stdlib-only module, so there is nothing to fetch and nothing to build: a
 # wrapper that names the interpreter and the commands it shells out to.  Those commands are why
-# `deploy-ai` lives in `pkgs/` rather than being inlined as a shell script — the VM-side build,
+# `deployctl` lives in `pkgs/` rather than being inlined as a shell script — the VM-side build,
 # the closure copy, and the health probes all need real binaries in its PATH, and the gate's
 # forced command runs it with whatever PATH sshd hands over.
 let
@@ -20,11 +20,11 @@ let
   # rather than a guess.
   gateFor = sudoPath: pkgs.callPackage ./gate.nix { inherit sudoPath; };
 in
-pkgs.writeShellScriptBin "deploy-ai" ''
+pkgs.writeShellScriptBin "deployctl" ''
   # ssh, tar, curl, and systemctl all come from here; a login shell's PATH under the gate has
   # none of them.
   export PATH=${runtimePath}:"$PATH"
-  exec ${lib.getExe pkgs.python3} ${./deploy-ai.py} "$@"
+  exec ${lib.getExe pkgs.python3} ${./deployctl.py} "$@"
 ''
 // {
   # The login shell of `deployer`, shipped in the same package so the gate and the tool it guards
@@ -37,7 +37,7 @@ pkgs.writeShellScriptBin "deploy-ai" ''
   # instead: temp state dir, synthetic baseline, and every path passed through the environment.
   # It shells out to git and tar, so the test needs both in its PATH; the suite is plain pytest.
   passthru.tests.scope =
-    pkgs.runCommand "deploy-ai-unit-tests"
+    pkgs.runCommand "deployctl-unit-tests"
       {
         nativeBuildInputs = [
           pkgs.python3
@@ -48,7 +48,7 @@ pkgs.writeShellScriptBin "deploy-ai" ''
       }
       ''
         mkdir -p "$out"
-        cp ${./deploy-ai.py} deploy-ai.py
+        cp ${./deployctl.py} deployctl.py
         cp -r ${./tests} tests
         chmod -R u+w tests
         pytest tests -q > "$out/result.log" 2>&1 || { cat "$out/result.log"; exit 1; }

@@ -32,7 +32,7 @@ One keypair (created in §4) does three jobs:
 | --- | --- |
 | `ai` → guest: `ssh -p 2224 builder@127.0.0.1`, Hermes `terminal.ssh_key`, `buildvm-provision.service` | guest authorizes the public half; the install unit does this |
 | guest → git host: `nixflakes.git`, and `secrets.git` for anything that fetches the `private` input itself | **read deploy keys**, plus push on `nixflakes.git` — only for what the agent runs itself (`git pull`, `nix flake update`, pushes) |
-| `ai` root: the gate's fetch of the repo it deploys (`nixflakes.deploy-ai.buildKey`) | host authorizes the public half (`publicKey`), already wired |
+| `ai` root: the gate's fetch of the repo it deploys (`nixflakes.deployctl.buildKey`) | host authorizes the public half (`publicKey`), already wired |
 
 Provisioning needs nothing on the network to put secrets in the guest: `buildvm-provision.service`
 copies the secrets tree `ai` itself evaluated into `/home/builder/secrets` and passes
@@ -132,7 +132,7 @@ There are two kinds of key between `ai` and the guest, and only one of them is a
 
 `platforms/ai.nix` decrypts the private half with agenix (`nixflakes.agenix.enable`,
 `age.secrets."ai_buildvm_id_ed25519"`) into `/run/agenix/ai_buildvm_id_ed25519`, `0600` and root-owned,
-and uses it two ways: `nixflakes.deploy-ai.buildKey`, and the key `buildvm-install` grafts into the
+and uses it two ways: `nixflakes.deployctl.buildKey`, and the key `buildvm-install` grafts into the
 guest as `~builder/.ssh/id_ed25519` so the guest authenticates outbound with the identity §2
 authorizes.
 
@@ -239,35 +239,35 @@ deploy is a patch on stdin to the `deployer` account:
 ```bash
 cd /home/builder/nixflakes
 git add -A && git commit -m 'guest: …'
-git format-patch --stdout deployed..main | ssh -p 22 deployer@10.0.2.2 'deploy-ai --submit'
+git format-patch --stdout deployed..main | ssh -p 22 deployer@10.0.2.2 'deployctl --submit'
 ```
 
 `deployed` is the tag provisioning moves to the commit `ai` runs (§6), so `deployed..main` is the
 agent's own work and nothing else.  `10.0.2.2` is qemu's gateway — `ai` as the guest sees it — and
 port 22 is ai's own sshd, not the 2224 forward that runs the other way and reaches the guest (§6).
-The grafted key in `~builder/.ssh` (§4) is the half `nixflakes.deploy-ai.publicKey` authorizes for
+The grafted key in `~builder/.ssh` (§4) is the half `nixflakes.deployctl.publicKey` authorizes for
 `deployer`, so no `-i` is needed.
 
-`deployer` cannot open a shell.  Its login shell is `deploy-ai-gate`
-(`modules/nixos/deploy-ai/default.nix`), which accepts only `deploy-ai …` and runs it as root through
+`deployer` cannot open a shell.  Its login shell is `deployctl-gate`
+(`modules/nixos/deployctl/default.nix`), which accepts only `deployctl …` and runs it as root through
 `/run/wrappers/bin/sudo`, the setuid copy `security.wrapperDir` provides, under a `NOPASSWD` sudo rule
-scoped to `/run/current-system/sw/bin/deploy-ai`.  The module asserts `config.security.sudo.enable`,
+scoped to `/run/current-system/sw/bin/deployctl`.  The module asserts `config.security.sudo.enable`,
 because that option is what puts the setuid copy there (§7).  A submitted series arrives
-as `deploy-ai --submit` with the patch on stdin.  Both halves are in `pkgs/deploy-ai/`: the tool is
-`deploy-ai.py`, stdlib-only Python with its pytest suite in `tests/`, and the login shell is the
+as `deployctl --submit` with the patch on stdin.  Both halves are in `pkgs/deployctl/`: the tool is
+`deployctl.py`, stdlib-only Python with its pytest suite in `tests/`, and the login shell is the
 shell script `gate.nix`.
 
-Nothing the guest sent is trusted as a tree.  `deploy-ai` unpacks `/etc/deploy-ai/deployed-source`
+Nothing the guest sent is trusted as a tree.  `deployctl` unpacks `/etc/deployctl/deployed-source`
 — the snapshot `ai` was built from (§7) — applies the series onto it with `git apply`, and vets the
 result:
 
-* `nixflakes.deploy-ai.allowlist` — the same scope rule `--repo`/`--ref` uses (§7).
-* `nixflakes.deploy-ai.submit.denylist` — the deployment machinery itself: the gate's module, its
+* `nixflakes.deployctl.allowlist` — the same scope rule `--repo`/`--ref` uses (§7).
+* `nixflakes.deployctl.submit.denylist` — the deployment machinery itself: the gate's module, its
   script, `flake.lock`, `secrets/`.  A patch touching one is refused, because the thing doing the
   vetting cannot vet a change to itself.
-* `nixflakes.deploy-ai.policyDigest` — the check under *The policy digest* below.
-* `nixflakes.deploy-ai.submit.maxBytes` (262144 here) — the series lands in
-  `/var/lib/deploy-ai/inbox`, `0700 root`, as the record of what arrived, readable only by root.
+* `nixflakes.deployctl.policyDigest` — the check under *The policy digest* below.
+* `nixflakes.deployctl.submit.maxBytes` (262144 here) — the series lands in
+  `/var/lib/deployctl/inbox`, `0700 root`, as the record of what arrived, readable only by root.
 
 **What a submission switches.**  Every submission takes the one path from §7: build `ai`'s system on
 `ai`, health probe the system running now, arm the timed reboot guard, switch, and roll back if the
@@ -278,12 +278,12 @@ on its next pass (§6, §8).  Nothing crosses between the two stores, and nothin
 from here.
 
 That one keypair is the gate's only route into the VM, and it is neither of the keys the guest already
-holds.  `nixflakes.deploy-ai.buildKey` is `nixflakes.virtualisation.buildvm.loginKeys.deploy-ai.path` —
-`/var/lib/buildvm/keys/deploy-ai/id_ed25519`, a root-owned login keypair `buildvm-install` generates
+holds.  `nixflakes.deployctl.buildKey` is `nixflakes.virtualisation.buildvm.loginKeys.deployctl.path` —
+`/var/lib/buildvm/keys/deployctl/id_ed25519`, a root-owned login keypair `buildvm-install` generates
 and whose public half it grafts into the guest's `~builder/.ssh/authorized_keys`.  It is authorized as
-`builder` only: `loginKeys.deploy-ai.guestRoot = false` keeps it out of the guest's
+`builder` only: `loginKeys.deployctl.guestRoot = false` keeps it out of the guest's
 `/root/.ssh/authorized_keys`, because the gate reads from the VM and never switches it, so a root login
-there would be a second way in that nothing uses (§4).  `/etc/deploy-ai/build-key` publishes only that
+there would be a second way in that nothing uses (§4).  `/etc/deployctl/build-key` publishes only that
 path, so the tool reads the VM over `127.0.0.1:2224`, on the same forward Hermes' shell uses, without
 ever naming a buildvm path in its own source.
 It is deliberately not the guest's outbound keypair (`nixflakes.virtualisation.buildvm.privateKeyPath`, the
@@ -294,11 +294,11 @@ reason to hold root in the guest.
 Every guest ssh sets `UserKnownHostsFile=/dev/null` with `StrictHostKeyChecking=accept-new`, because
 re-seeding the disk replaces the guest's sshd host keys and a remembered key is a hard refusal.
 
-**The policy digest.**  `nixflakes.deploy-ai.policyDigest` is a sha256 of everything a patch must not
+**The policy digest.**  `nixflakes.deployctl.policyDigest` is a sha256 of everything a patch must not
 be able to move: the allowlist, the gate's key, the build key, the state dir, the submit cap, the build
 cap, the private input the gate overrides instead of fetching, the denylist, the sudo rules, the users
 and their authorized keys, sshd's settings, nix's `trusted-users`, and the buildvm paths provisioning
-switches on.  `ai` writes its own digest to `/etc/deploy-ai/policy-digest`, and `deploy-ai` evaluates
+switches on.  `ai` writes its own digest to `/etc/deployctl/policy-digest`, and `deployctl` evaluates
 the same option out of the patched tree.
 A submission whose digest differs is refused before anything is built or applied.  The denylist alone
 cannot do this: a digest move is legal inside an allowed prefix, so the digest is what stops a patch
@@ -307,13 +307,13 @@ rewriting the rules it is vetted against.
 **Rehearsal.**  `--vet` runs every check above and applies nothing:
 
 ```bash
-git format-patch --stdout deployed..main | ssh -p 22 deployer@10.0.2.2 'deploy-ai --vet'
+git format-patch --stdout deployed..main | ssh -p 22 deployer@10.0.2.2 'deployctl --vet'
 ```
 
 It reports one row per check as that check passes — size against the cap, whether the series applies,
 scope, denylist, `policy unchanged`, the class, one row per changed path, and what a real submit would
 then do.  Every run closes with `result: ok`, `result: applied`, `result: refused`, or `result: failed`,
-so a script never has to parse prose, and a refusal lands after the rows that held.  `deploy-ai
+so a script never has to parse prose, and a refusal lands after the rows that held.  `deployctl
 --submit --dry-run` is the same report.  Run `--vet` first and send `--submit` only when the printed
 class is the one you expected.  The policy digest itself is not printed: it is fixed on `ai`, no patch
 can move it, and a hash an agent cannot act on is only noise.
@@ -334,7 +334,7 @@ snapshot `ai` runs (that file holds the store name of `provision.sourcePath`, wh
 contents, so a changed deploy is never mistaken for the one already applied); copy `provision.sourcePath`
 and the `private` source into the **guest's own store** with `nix copy --no-check-sigs
 --to ssh-ng://root@127.0.0.1:2224`, because a store path on `ai` is invisible to the guest and everything
-below reads it locally; pin both of those paths under `/nix/var/nix/gcroots/deploy-ai` in the guest, which
+below reads it locally; pin both of those paths under `/nix/var/nix/gcroots/deployctl` in the guest, which
 `platforms/buildvm.nix` garbage-collects daily and which nothing else points at yet; copy the secrets tree
 out of the store into `~builder/secrets`, because secrets are a plain tree and the agent has to be able to
 read them; `git init -q -b main` the checkout if it has
@@ -346,7 +346,7 @@ no repository, point its `origin` at
 repository has **no commits at all**, seed it from the copied `provision.sourcePath` and commit that as
 `buildvm-provision: seeded from ai`, which is the only time provisioning writes files into
 `~builder/nixflakes`;
-choose a commit to record — `provision.targetCommit`, else what deploy-ai recorded in
+choose a commit to record — `provision.targetCommit`, else what deployctl recorded in
 `/home/builder/deployed-commit`, with the `-dirty` suffix stripped, when that commit exists in the
 checkout, else the seeded commit, else a commit it publishes for the occasion; then run
 `nixos-rebuild switch --flake '"$deployedSource"#buildvm' --override-input private
@@ -433,7 +433,7 @@ running guest still fails as a real warning.
 
 Everyone else pins into their own `~/.ssh/known_hosts`: Hermes' shell backend
 (`tools/environments/ssh.py`, `StrictHostKeyChecking=accept-new`, no `UserKnownHostsFile` of its
-own), `deploy-ai` running as root, and your interactive `ssh`.  A graft pass therefore also removes
+own), `deployctl` running as root, and your interactive `ssh`.  A graft pass therefore also removes
 the `[127.0.0.1]:<sshPort>` entry from each login key owner's home (resolved with `getent passwd`)
 plus `/root/.ssh/known_hosts`, and chowns the result back to its owner.  Only that entry goes: a
 consumer's other pins, the git host on 2223 for instance, are not the guest's business.  Nothing
@@ -467,52 +467,52 @@ first-connect failure is the missing git-server host key:
 ## 7. Check the gate
 
 ```bash
-sudo deploy-ai --status
+sudo deployctl --status
 sudo ssh -p 2224 builder@127.0.0.1 'cat /home/builder/deployed-commit'
 # `deployer` accepts the build VM's public key, and the private half is `0600` root (§4), so name it.
-sudo ssh -i /run/agenix/ai_buildvm_id_ed25519 -p 22 deployer@127.0.0.1 'deploy-ai --status'   # what the agent runs from inside the guest
+sudo ssh -i /run/agenix/ai_buildvm_id_ed25519 -p 22 deployer@127.0.0.1 'deployctl --status'   # what the agent runs from inside the guest
 sudo ssh -i /run/agenix/ai_buildvm_id_ed25519 -p 22 deployer@127.0.0.1 'ls /'                 # must print the gate refusal, exit 1
-sudo deploy-ai --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --ref main --dry-run
+sudo deployctl --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --ref main --dry-run
 ```
 
 `deployer`'s login shell *is* the gate, so sshd invokes it as `-c "<your command>"` and exports the
-same string as `SSH_ORIGINAL_COMMAND`.  The gate (`pkgs/deploy-ai/gate.nix`) reads the command from
-either, splits it on whitespace, and `exec`s `/run/wrappers/bin/sudo -n /run/current-system/sw/bin/deploy-ai`
+same string as `SSH_ORIGINAL_COMMAND`.  The gate (`pkgs/deployctl/gate.nix`) reads the command from
+either, splits it on whitespace, and `exec`s `/run/wrappers/bin/sudo -n /run/current-system/sw/bin/deployctl`
 with those arguments.  That sudo is the setuid copy, named by the module rather than resolved from a
-PATH: `modules/nixos/deploy-ai/default.nix` builds the gate with
-`pkgs.deploy-ai.gateFor "${config.security.wrapperDir}/sudo"`, because sshd's PATH resolves a bare
+PATH: `modules/nixos/deployctl/default.nix` builds the gate with
+`pkgs.deployctl.gateFor "${config.security.wrapperDir}/sudo"`, because sshd's PATH resolves a bare
 `sudo` to the read-only store copy, which has no setuid bit, and sudo then refuses every command.  The
 module asserts `config.security.sudo.enable`, since that option is what puts the setuid copy in the
-wrapper directory.  `pkgs/deploy-ai/gate.nix` never reads `$1`: a gate that does refuses every command,
+wrapper directory.  `pkgs/deployctl/gate.nix` never reads `$1`: a gate that does refuses every command,
 including valid ones, which looks like an ssh failure from the guest's side.  `nix build
-'.#packages.x86_64-linux.deploy-ai.passthru.tests.gate'` pins both wirings and the refusals.
+'.#packages.x86_64-linux.deployctl.passthru.tests.gate'` pins both wirings and the refusals.
 
 `--status` prints one labelled row per question and nothing else: the commit and toplevel ai runs,
-whether the units named in `/etc/deploy-ai/health-units` are active and the endpoint in
-`/etc/deploy-ai/health-url` answers 2xx or 3xx (a 404 is reported as a status code, a dead listener
+whether the units named in `/etc/deployctl/health-units` are active and the endpoint in
+`/etc/deployctl/health-url` answers 2xx or 3xx (a 404 is reported as a status code, a dead listener
 as `answered nothing`, and an unset endpoint as `no health endpoint configured` — the three used to
 collapse into one `api`), any pending rollback, what the VM was last told
 (and an explicit `ssh to the VM failed` rather than a misleading `none` when the key is wrong), whether
 the baseline snapshot exists, that the policy is locked, the allowlist, the last line of the deploy log,
-and whether the reboot guard is still armed.  Both files come from `nixflakes.deploy-ai.healthUnits`
-and `nixflakes.deploy-ai.healthUrl`, which is where they belong: a health check describes the host,
+and whether the reboot guard is still armed.  Both files come from `nixflakes.deployctl.healthUnits`
+and `nixflakes.deployctl.healthUrl`, which is where they belong: a health check describes the host,
 and `platforms/ai.nix` sets the endpoint from the gateway's own port setting.  The package once
 hardcoded `http://127.0.0.1:8642/api/v1/health`, a path the gateway has never served (it answers
 `GET /health` and `GET /health/detailed`, `hermes-agent/gateway/platforms/api_server.py:1555`), so
 `--status` called a healthy api `down` and no submit could switch.  Moving the endpoint into config
 means the next time a port or path changes, the fix is an edit to `platforms/ai.nix` — an allowlisted
-path an agent can submit — instead of a denylisted one only an operator can apply.  `/etc/deploy-ai/deployed-source` holds the store path of the source
-the running system was built from (`nixflakes.deploy-ai.deployedSource`, kept alive by
-`system.extraDependencies`), `/etc/deploy-ai/deployed-commit` holds the flake rev the running
+path an agent can submit — instead of a denylisted one only an operator can apply.  `/etc/deployctl/deployed-source` holds the store path of the source
+the running system was built from (`nixflakes.deployctl.deployedSource`, kept alive by
+`system.extraDependencies`), `/etc/deployctl/deployed-commit` holds the flake rev the running
 system came from (`-dirty` suffix if you switched from a dirty tree — the gate strips it, and the
 content diff still catches the uncommitted part). A real deploy is the dry run without `--dry-run`;
 do the first one yourself so you watch: mirror fetch → ancestor check → content diff against the
-deployed source (refuses anything outside `nixflakes.deploy-ai.allowlist`) → build on `ai`, capped by
-`nixflakes.deploy-ai.buildMaxJobs` and with `private` overridden to
-`nixflakes.deploy-ai.privateInput` → health probe of the *current* system →
+deployed source (refuses anything outside `nixflakes.deployctl.allowlist`) → build on `ai`, capped by
+`nixflakes.deployctl.buildMaxJobs` and with `private` overridden to
+`nixflakes.deployctl.privateInput` → health probe of the *current* system →
 `systemctl reboot --when=+60m` → switch → wait for health → guard cancelled, or rollback.
 
-The mirror (`/var/lib/deploy-ai/repo`) is where a candidate commit is looked up, and it is fetched from
+The mirror (`/var/lib/deployctl/repo`) is where a candidate commit is looked up, and it is fetched from
 the git host on every deploy, so it holds whatever is pushed.  That is the whole reason deploys are
 pushed from the dev box: a commit neither ai nor the guest can find is a commit no gate can check.
 
@@ -520,7 +520,7 @@ If the gate says `no baseline commit recorded`, record one after a switch you di
 
 ```bash
 sudo nixos-rebuild switch --flake '.#ai'                    # from a clean commit
-echo "$(git rev-parse HEAD)" | sudo tee /var/lib/deploy-ai/commit
+echo "$(git rev-parse HEAD)" | sudo tee /var/lib/deployctl/commit
 ```
 
 ## 8. Check the agent's terminal
@@ -545,15 +545,15 @@ the only place holding a root-authorized key:
 git add -A && git commit -m 'guest: …'      # as builder, in /home/builder/nixflakes
 ```
 
-Then on `ai`, the agent's own account reaches the deployer (`§7`), whose gate runs `deploy-ai` as root
+Then on `ai`, the agent's own account reaches the deployer (`§7`), whose gate runs `deployctl` as root
 through the setuid sudo:
 
 ```bash
-ssh -i /run/agenix/ai_buildvm_id_ed25519 deployer@127.0.0.1 'deploy-ai --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --ref main --dry-run'
-ssh -i /run/agenix/ai_buildvm_id_ed25519 deployer@127.0.0.1 'deploy-ai --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --ref main'
+ssh -i /run/agenix/ai_buildvm_id_ed25519 deployer@127.0.0.1 'deployctl --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --ref main --dry-run'
+ssh -i /run/agenix/ai_buildvm_id_ed25519 deployer@127.0.0.1 'deployctl --repo ssh://builder@127.0.0.1:2224/home/builder/nixflakes --ref main'
 ```
 
-The string starts with `deploy-ai`, not `sudo deploy-ai`: the gate accepts only a `deploy-ai` invocation
+The string starts with `deployctl`, not `sudo deployctl`: the gate accepts only a `deployctl` invocation
 and does the privileged step itself, so a `sudo` prefix is refused (§7).  That key is `0600` root (§4), so
 both lines run as root.
 
@@ -561,7 +561,7 @@ That route needs the commit to be reachable from a repository root can read.  Th
 guest's own checkout is, because the guest *is* that repository — and the shorter route is a patch
 straight from the guest to the gate, which needs no push at all (§5).
 
-`deploy-ai` mirrors that repo, refuses anything outside `nixflakes.deploy-ai.allowlist` or outside the
+`deployctl` mirrors that repo, refuses anything outside `nixflakes.deployctl.allowlist` or outside the
 deployed commit's history, builds `nixosConfigurations.ai` on `ai` itself from a git-free copy of the
 tree, and switches `ai`.  Switching `ai` re-runs `buildvm-provision`, which builds the
 same tree inside the guest and moves tag `deployed` to it without touching the agent's checkout (§6) — so
@@ -633,8 +633,8 @@ sudo btrfs qgroup show -reF /mnt/hermes-container
 
 Then in `platforms/ai.nix` re-enable `virtualisation.docker.enable`, the `/var/lib/docker` mount unit
 and the qgroup service, set `services.hermes-agent.settings.terminal.backend = "docker"`, and drop the
-`nixflakes.virtualisation.buildvm` and `nixflakes.deploy-ai` blocks (the gate needs a repo to read, so
-it keeps working only if you keep `deployedSource`).  Every `deploy-ai` build runs on a VM, so without
+`nixflakes.virtualisation.buildvm` and `nixflakes.deployctl` blocks (the gate needs a repo to read, so
+it keeps working only if you keep `deployedSource`).  Every `deployctl` build runs on a VM, so without
 `buildvm` there is nothing left to deploy with — rebuild ai with `nixos-rebuild switch` on the host.
 Verify: `findmnt /var/lib/docker && docker info --format '{{.Driver}} {{.DriverStatus}}'`.
 
@@ -653,7 +653,7 @@ Verify: `findmnt /var/lib/docker && docker info --format '{{.Driver}} {{.DriverS
 | `buildvm-provision: cannot hand /home/builder/nixflakes to builder`, or `/home/builder/nixflakes/.git: Permission denied` followed by `cannot init` | the path exists but belongs to root — generations before provisioning ran created the checkouts while mounting the image, and sshd logs you in as `builder`, which cannot write there.  Provisioning now hands those directories over as root before copying into them, so this row applies to generations before that fix or to a guest where root's authorized key is missing (`sudo ssh -p 2224 root@127.0.0.1 'ls -ld /home/builder/nixflakes'`) |
 | `chown: invalid group: 'builder:builder'` inside `cannot hand …` | generations that asked for a group named after the user.  The guest's build user has no such group (NixOS puts `isNormalUser` in `users`), so provisioning now chowns the owner alone |
 | `git add` / `error: unable to write file …: Permission denied` while seeding a checkout, or `buildvm-provision: could not copy … into /home/builder/secrets` | the Nix store is read-only (0444 files, 0555 directories) and a store copy keeps those modes, so a copy out of the store arrives unwritable.  Provisioning runs `chmod -R u+w` on every copy it makes in the guest, so this means that chmod itself failed: the directory is not `builder`'s (the `cannot hand` row above) |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED`, `Offending … key in /root/.ssh/known_hosts:N`, `Host key for [127.0.0.1]:2224 has changed` — from provisioning, from Hermes' shell, from `deploy-ai`, or from your own `ssh` | an old fingerprint is pinned while the guest's sshd keys are new.  A graft pass clears `/var/lib/buildvm/guest-known_hosts` and the `[127.0.0.1]:2224` entry out of every login key owner's `~/.ssh/known_hosts` (§7), so this row applies to generations before those fixes, to a graft pass that found no user to graft (`skipping grafting` in `journalctl -u buildvm-install`), and to a consumer whose home `getent passwd` cannot resolve: `sudo rm -f /var/lib/buildvm/guest-known_hosts` or `ssh-keygen -R '[127.0.0.1]:2224' -f ~/.ssh/known_hosts` |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED`, `Offending … key in /root/.ssh/known_hosts:N`, `Host key for [127.0.0.1]:2224 has changed` — from provisioning, from Hermes' shell, from `deployctl`, or from your own `ssh` | an old fingerprint is pinned while the guest's sshd keys are new.  A graft pass clears `/var/lib/buildvm/guest-known_hosts` and the `[127.0.0.1]:2224` entry out of every login key owner's `~/.ssh/known_hosts` (§7), so this row applies to generations before those fixes, to a graft pass that found no user to graft (`skipping grafting` in `journalctl -u buildvm-install`), and to a consumer whose home `getent passwd` cannot resolve: `sudo rm -f /var/lib/buildvm/guest-known_hosts` or `ssh-keygen -R '[127.0.0.1]:2224' -f ~/.ssh/known_hosts` |
 | `buildvm-provision` waits forever, then `start operation timed out`, while `journalctl -u buildvm` shows `BdsDxe: No bootable option or device was found` | the guest is not running an OS, so nothing listens on 2224 and qemu's user-mode networking accepts your connection and resets it, which ssh reports as `kex_exchange_identification: read: Connection reset by peer` rather than "connection refused".  Usually `buildvm-install` never ran this boot, so the disk was never written: `sudo systemctl stop buildvm && sudo systemctl start buildvm-install && sudo systemctl start buildvm`.  If it is in a failed state from an earlier attempt, `sudo systemctl reset-failed buildvm-install` first, and check `journalctl -b -u buildvm-install` for why it stopped early. |
 | `buildvm-provision: guest ssh never came up on port 2224` | the guest is not booting (see the qemu rows) or `~builder/.ssh/authorized_keys` was never grafted |
 | `nc -z 127.0.0.1 2224` says OPEN and `ssh -vv` prints `Connection established` then `Local version string …` and waits forever, with no banner and no `Permission denied`, even for `root` with a key the log says was grafted | qemu's user-mode network accepts the forward on `ai` and then cannot reach the guest, so the guest has no address on the pinned subnet. `journalctl -u buildvm -b` showing `[ OK ] Started SSH Daemon.` rules out sshd, and `ip a` inside the guest showing the card `state DOWN` with no address confirms it. Two ways that happens: `networking.useNetworkd = false` with `networking.useDHCP = false` leaves `systemd.network.networks` as `{ }`, so nothing manages the interface; or a unit matched on an interface name the guest no longer uses (`ens3` on one generation, `enp0s3` on the next). Check `nix eval '.#nixosConfigurations.buildvm.config.systemd.network.networks'` — it should show the `40-buildvm-nat` unit with `matchConfig.MACAddress` (§2) |
@@ -678,7 +678,7 @@ Verify: `findmnt /var/lib/docker && docker info --format '{{.Driver}} {{.DriverS
 | the guest stays the seed image (no Xfce, no activated config) | provisioning never ran or failed: `systemctl status buildvm-provision`; its `ConditionPathExists` means `provision.loginKey` must exist, which `buildvm-install` generates — `ls -l /var/lib/buildvm/keys/provision` |
 | `buildvm-provision`: `Permission denied (publickey)` from the switch, while the builder-side checks work | the guest's `/root/.ssh/authorized_keys` has no root-owned key, i.e. the running guest predates the root graft or `buildvm-install` never ran after it: `sudo ssh -p 2224 root@127.0.0.1 true`, then `sudo systemctl restart buildvm-install`.  `builder` cannot do this work — it has no sudo, by design |
 | `buildvm-provision-start[…]: nix: command not found`, right before `could not copy the tree ai runs on into the guest's store` | The copy is a `nix copy` run by this unit on `ai`, and a unit's PATH is only what its `path` lists — `pkgs.nix` belongs there.  A unit built before that belongs is fatal at the copy step in exactly these two lines; re-apply `ai` (§9) |
-| `deploy-ai: command not found` inside the guest, or a `deploy` binary that looks like a rewrite of it | Nothing regressed. `deploy-ai` runs on `ai` and reaches it through the `deployer` gate over ssh; the guest has no copy on purpose, and nothing builds for `ai` inside the guest — provisioning builds only the guest's own configuration, from ai's source. The `deploy` in the guest's PATH is `deploy-rs` (`platforms/buildvm.nix`), unrelated and with no target for `ai`. `builder` also has no sudo, by design (§4 of `platforms/buildvm.nix`) |
+| `deployctl: command not found` inside the guest, or a `deploy` binary that looks like a rewrite of it | Nothing regressed. `deployctl` runs on `ai` and reaches it through the `deployer` gate over ssh; the guest has no copy on purpose, and nothing builds for `ai` inside the guest — provisioning builds only the guest's own configuration, from ai's source. The `deploy` in the guest's PATH is `deploy-rs` (`platforms/buildvm.nix`), unrelated and with no target for `ai`. `builder` also has no sudo, by design (§4 of `platforms/buildvm.nix`) |
 | Hermes terminal: `Load key "…": Permission denied`, then `Permission denied (publickey)` | the unit's own key is missing or unreadable — Hermes uses `/var/lib/buildvm/keys/hermes/id_ed25519`, which `buildvm-install` creates, so `ls -l /var/lib/buildvm/keys/hermes` and `systemctl status buildvm-install` first.  `Permission denied (publickey)` with a readable key means the guest does not authorize it: the pass that generated it did not graft (`journalctl -u buildvm-install -b`) |
 | ssh says `Permissions … for '<key>' are too open` / `This private key will be ignored` | ssh refuses a private key that someone other than its owner can read.  `buildvm-install` writes every key it generates `0600` to its own `owner` and the agenix secret `0600 root`, so this means something rewrote them, or a unit is pointed at a key it does not own: `ls -l <key>` and `sudo chmod 600 <key>`, or give that consumer its own `loginKeys` entry |
 | qemu: `pflash: file … does not exist` | `/var/lib/buildvm/efi-vars.fd` was deleted and `buildvm.service` started before `buildvm-install.service` seeded it — `systemctl start buildvm-install` |
@@ -686,12 +686,12 @@ Verify: `findmnt /var/lib/docker && docker info --format '{{.Driver}} {{.DriverS
 | qemu starts, ssh times out | no `/dev/kvm` (`ls -l /dev/kvm`), or no loader on the ESP — read `journalctl -u buildvm -b`, which shows the guest's serial console |
 | guest sits in Emergency Mode | root is named by the ext4 label `buildvm`; a stale filesystem or a label from another image leaves `/dev/disk/by-label/buildvm` unresolvable |
 | a guest build *you* run fails on the `secrets` input | it fetched the input over ssh: §2 (deploy key) plus `known_hosts` for port 2223. Provisioning avoids this with `--override-input private` (§6) |
-| gate refuses `outside the deploy-ai allowlist` | correct; the refusal names the nearest allowed prefix — widen `nixflakes.deploy-ai.allowlist` only deliberately |
-| `deploy-ai gate: only 'deploy-ai ...' is accepted here.` for a command that looks correct | sshd hands the gate your command as one string, so quote it once (`ssh deployer@127.0.0.1 'deploy-ai --status'`) and put nothing else in it.  If *every* command is refused, the running gate is a generation that read `$1` instead of `SSH_ORIGINAL_COMMAND`/`$2`; rebuild from `pkgs/deploy-ai/gate.nix` and check with `nix build '.#packages.x86_64-linux.deploy-ai.passthru.tests.gate'` |
-| `deploy-ai gate: refusing a command containing '<char>'.` | `;`, `&`, `\|`, `<`, `>`, `$`, a backtick and `*` cannot reach `deploy-ai` intact; send one command per ssh and keep those characters out of arguments.  The gate never re-evaluates the string, so this is a guardrail against `deploy-ai`'s own parser, not a sandbox |
-| `deploy-ai: refusing: the patch changes the deployment policy (allowlist, keys, users, sudoers); the operator must apply that out-of-band` | the submitted tree evaluates to a different `nixflakes.deploy-ai.policyDigest` than `/etc/deploy-ai/policy-digest`, so the patch moves one of the settings the gate enforces against it — the allowlist, a key, a user, a sudo rule, nix's `trusted-users`, a buildvm path (§5).  Nothing was built or applied.  `deploy-ai --vet` reproduces the refusal without a submission, and the change is the operator's to deploy by hand (§5) |
+| gate refuses `outside the deployctl allowlist` | correct; the refusal names the nearest allowed prefix — widen `nixflakes.deployctl.allowlist` only deliberately |
+| `deployctl gate: only 'deployctl ...' is accepted here.` for a command that looks correct | sshd hands the gate your command as one string, so quote it once (`ssh deployer@127.0.0.1 'deployctl --status'`) and put nothing else in it.  If *every* command is refused, the running gate is a generation that read `$1` instead of `SSH_ORIGINAL_COMMAND`/`$2`; rebuild from `pkgs/deployctl/gate.nix` and check with `nix build '.#packages.x86_64-linux.deployctl.passthru.tests.gate'` |
+| `deployctl gate: refusing a command containing '<char>'.` | `;`, `&`, `\|`, `<`, `>`, `$`, a backtick and `*` cannot reach `deployctl` intact; send one command per ssh and keep those characters out of arguments.  The gate never re-evaluates the string, so this is a guardrail against `deployctl`'s own parser, not a sandbox |
+| `deployctl: refusing: the patch changes the deployment policy (allowlist, keys, users, sudoers); the operator must apply that out-of-band` | the submitted tree evaluates to a different `nixflakes.deployctl.policyDigest` than `/etc/deployctl/policy-digest`, so the patch moves one of the settings the gate enforces against it — the allowlist, a key, a user, a sudo rule, nix's `trusted-users`, a buildvm path (§5).  Nothing was built or applied.  `deployctl --vet` reproduces the refusal without a submission, and the change is the operator's to deploy by hand (§5) |
 | gate refuses `does not have the deployed commit … in its history` | ref rebased or unrelated; rebase onto the deployed commit |
-| `sudo: /nix/store/…-sudo-1.9.17p2/bin/sudo must be owned by uid 0 and have the setuid bit set` on every `deploy-ai` command | sshd's `exec` PATH resolves `sudo` to the read-only store copy, which has no setuid bit; NixOS grants it only through `security.wrapperDir` (`/run/wrappers/bin/sudo`).  The gate execs that path by name, and `modules/nixos/deploy-ai/default.nix` asserts `security.sudo.enable` so the copy exists, which means this message comes from a generation whose gate predates `pkgs/deploy-ai/gate.nix`'s `sudoPath` (§7) |
-| `deploy-ai gate: /run/wrappers/bin/sudo is not executable, so nothing can be deployed.`, followed by `deploy-ai gate: ai needs security.sudo.enable for the setuid copy of sudo to exist.` | the setuid copy the gate names is missing, which means `security.sudo.enable` is off on the running system.  `modules/nixos/deploy-ai/default.nix` asserts that option, so expect this pair from a generation whose gate was built before that wiring, and check `nix eval --accept-flake-config '.#nixosConfigurations.ai.config.security.wrapperDir'` if `ai` sets it somewhere other than `/run/wrappers/bin`.  The gate refuses with those two lines rather than letting sudo fail with the store-path message in the row above (§7) |
+| `sudo: /nix/store/…-sudo-1.9.17p2/bin/sudo must be owned by uid 0 and have the setuid bit set` on every `deployctl` command | sshd's `exec` PATH resolves `sudo` to the read-only store copy, which has no setuid bit; NixOS grants it only through `security.wrapperDir` (`/run/wrappers/bin/sudo`).  The gate execs that path by name, and `modules/nixos/deployctl/default.nix` asserts `security.sudo.enable` so the copy exists, which means this message comes from a generation whose gate predates `pkgs/deployctl/gate.nix`'s `sudoPath` (§7) |
+| `deployctl gate: /run/wrappers/bin/sudo is not executable, so nothing can be deployed.`, followed by `deployctl gate: ai needs security.sudo.enable for the setuid copy of sudo to exist.` | the setuid copy the gate names is missing, which means `security.sudo.enable` is off on the running system.  `modules/nixos/deployctl/default.nix` asserts that option, so expect this pair from a generation whose gate was built before that wiring, and check `nix eval --accept-flake-config '.#nixosConfigurations.ai.config.security.wrapperDir'` if `ai` sets it somewhere other than `/run/wrappers/bin`.  The gate refuses with those two lines rather than letting sudo fail with the store-path message in the row above (§7) |
 | a reboot you did not ask for | the 60-minute guard armed before a switch; `systemctl cancel` |
-| state to inspect | `/var/lib/deploy-ai/{toplevel,commit,refs.log,lock,rollback-pending,rollback-previous,log/build.log}` |
+| state to inspect | `/var/lib/deployctl/{toplevel,commit,refs.log,lock,rollback-pending,rollback-previous,log/build.log}` |

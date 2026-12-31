@@ -1,7 +1,7 @@
-# Minimal stand-in for the buildvm option surface the deploy-ai module reads.
+# Minimal stand-in for the buildvm option surface the deployctl module reads.
 #
-# deploy-ai's policy digest captures five buildvm path/identity settings (see the `policy`
-# block in modules/nixos/deploy-ai/default.nix), so the mini system needs those options to
+# deployctl's policy digest captures five buildvm path/identity settings (see the `policy`
+# block in modules/nixos/deployctl/default.nix), so the mini system needs those options to
 # exist -- but NOT the real buildvm module, whose provisioning, key generation, and VM-host
 # units have nothing to do with testing the deploy package.  This mirrors only the option
 # names, types, and defaults the digest reads; enable nothing, configure nothing.
