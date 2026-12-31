@@ -66,3 +66,12 @@ to protect the API as well, delete the Authorization rule.
   activation and deploy-rs rolls the whole switch back (host stays on the old
   generation). Validate policies by running the pinned anubis binary with
   `--policy <file> --target http://127.0.0.1:1 --bind 127.0.0.1:<port>` before deploying.
+
+## Secret ownership for nginx TLS
+
+`nginx.service` runs as `User=services.nginx.user` — the master is **not** root —
+so `PT-Git.crt`/`PT-Git.key` agenix secrets must set
+`owner = config.services.nginx.user`. agenix's default mode 0600 means ownership
+is the only read path. A wrong owner surfaces as
+`nginx-pre-start: [emerg] cannot load certificate "/run/agenix/PT-Git.crt"` and a
+dead port 3000 (OPNsense HAProxy then answers 503 "No server is available").

@@ -73,15 +73,16 @@ in
 
   nixflakes.agenix.enable = true;
   # The cert/key used to be read by Forgejo's own TLS listener; nginx
-  # terminates TLS now. The nginx master process runs as root, so it can read
-  # secrets owned by the Forgejo user.
+  # terminates TLS now. The nginx master is NOT root — the unit runs as
+  # User=services.nginx.user — so agenix must hand the cert/key to that user
+  # (default mode 0600 means ownership is the only read path).
   age.secrets."PT-Git.key" = {
     file = "${private.secrets}/PT-Git.key";
-    owner = config.services.forgejo.user;
+    owner = config.services.nginx.user;
   };
   age.secrets."PT-Git.crt" = {
     file = "${private.secrets}/PT-Git.crt";
-    owner = config.services.forgejo.user;
+    owner = config.services.nginx.user;
   };
   age.secrets."smtpuser" = {
     file = "${private.secrets}/aws_smtp_user.txt";
