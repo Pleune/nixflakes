@@ -55,3 +55,14 @@ to protect the API as well, delete the Authorization rule.
   iocaine still gets its poisoned crawler visits *after* a bot passes PoW.
 - Changing this file only takes effect after the git host is rebuilt
   (`nixos-rebuild switch` on it or the deploy flow).
+
+## CEL primitives in anubis 1.29 (cel-go v0.32)
+
+- `headers` is `map(string, string)`; header key checks (`"X" in headers`) are valid
+  string-in-map CEL. **Substring matching via `in` is NOT supported** in this cel-go
+  (`found no matching overload for '@in' applied to '(string, string)'`) — use
+  `.contains(...)` instead. Standard string macros (`endsWith`, `startsWith`) work.
+- Policy expressions compile at anubis startup, so a bad expression fails unit
+  activation and deploy-rs rolls the whole switch back (host stays on the old
+  generation). Validate policies by running the pinned anubis binary with
+  `--policy <file> --target http://127.0.0.1:1 --bind 127.0.0.1:<port>` before deploying.

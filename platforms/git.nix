@@ -225,8 +225,8 @@ in
         action = "ALLOW";
         expression = {
           all = [
-            ''("git" in userAgent) || ("Git" in userAgent) || ("libgit" in userAgent) || ("go-git" in userAgent) || ("JGit" in userAgent)''
-            ''"Accept-Encoding" in headers && ("gzip" in headers["Accept-Encoding"])''
+            ''userAgent.contains("git") || userAgent.contains("Git") || userAgent.contains("libgit") || userAgent.contains("go-git") || userAgent.contains("JGit")''
+            ''"Accept-Encoding" in headers && headers["Accept-Encoding"].contains("gzip")''
             ''"Git-Protocol" in headers && headers["Git-Protocol"] == "version=2"''
             ''path.endsWith("/info/refs") || path.endsWith("/git-upload-pack") || path.endsWith("/git-receive-pack") || path.endsWith("/git-upload-archive")''
           ];
