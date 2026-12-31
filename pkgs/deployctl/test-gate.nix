@@ -156,6 +156,17 @@ $target
     run "$gate" -c 'deployctl --ref main | tee /dev/null'
     expect_refused "a pipe is refused" "refusing a command containing '|'"
 
+    # Fleet verbs switch a host to a store closure with no patch vetting.  They belong
+    # on a fleet host; a guest on the gate host must never reach them, at any position.
+    run "$gate" -c 'deployctl --toplevel /nix/store/some-toplevel --sha abc'
+    expect_refused "--toplevel is refused on the gate host" "fleet verbs are refused"
+
+    run "$gate" -c 'deployctl --status --rollback'
+    expect_refused "a fleet verb smuggled after another flag is refused" "fleet verbs are refused"
+
+    run "$gate" -c 'deployctl --switch-toplevel /nix/store/some-toplevel'
+    expect_refused "--switch-toplevel is refused on the gate host" "fleet verbs are refused"
+
     echo "gate: $pass passed, $fail failed"
     [ "$fail" -eq 0 ]
   ''

@@ -1337,7 +1337,6 @@ class DeployCtl:
         boot default to the running generation, then hand the switch to a transient unit that
         confirms the new generation only once it becomes healthy."""
         current = self.current_system()
-        self.record_rollback(current)
 
         # The current system must be healthy before a switch, or the switch hides an existing break.
         # `--allow-current-unhealthy` is the explicit override for the one case where the switch IS
@@ -1365,6 +1364,10 @@ class DeployCtl:
             self.do_switch()
             print("deployctl: nothing applied (--dry-run)")
             return
+
+        # Record the rollback only once a switch is certain to happen: a refusal above
+        # (unhealthy current system) or a dry run must not touch state/rollback-previous.
+        self.record_rollback(current)
 
         # Pin the boot default to the RUNNING generation.  `switch` installs the new generation
         # as the boot default, and activation can sever the ssh session that started the gate —
@@ -1723,7 +1726,6 @@ class DeployCtl:
             patch = self.save_incoming_patch()
             base = self.baseline_commit()
             self.reconstruct_tree(patch, work, base)
-            self.retain_base(work)
 
             print(f"deployctl: {'--vet' if self.vet_only else '--submit'}: "
                   f"{short(self.sha)} onto {short(base)}")
@@ -1744,6 +1746,9 @@ class DeployCtl:
                 say("would", "build on ai, switch ai, and reboot back if it never becomes healthy")
                 print(f"deployctl: nothing applied ({'--vet' if self.vet_only else '--dry-run'})")
                 return "ok"
+            # The vetted base is retained only on the real submit path: a refused
+            # or dry-run patch must leave no un-vetted commit in state/base.git.
+            self.retain_base(work)
             self.apply_on_ai(work, self.sha)
             self.cache_base_tree(work)
             return "applied"

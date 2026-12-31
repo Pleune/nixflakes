@@ -44,13 +44,23 @@ pkgs.writeShellScriptBin "deployctl" ''
           pkgs.python3Packages.pytest
           pkgs.git
           pkgs.gnutar
+          pkgs.nix
+          pkgs.openssh
+          pkgs.curl
+          pkgs.systemd
+          pkgs.bash
         ];
       }
       ''
         mkdir -p "$out"
-        cp ${./deployctl.py} deployctl.py
-        cp -r ${./tests} tests
-        chmod -R u+w tests
+        # test_chunk_build.py reaches ../../tools/, so the tree is staged at the
+        # depth the suite assumes inside a mini-repo.
+        mkdir -p repo/pkgs/deployctl repo/tools
+        cp ${./deployctl.py} repo/pkgs/deployctl/deployctl.py
+        cp -r ${./tests} repo/pkgs/deployctl/tests
+        cp ${../../tools/chunk-build.py} repo/tools/chunk-build.py
+        chmod -R u+w repo
+        cd repo/pkgs/deployctl
         pytest tests -q > "$out/result.log" 2>&1 || { cat "$out/result.log"; exit 1; }
       '';
 

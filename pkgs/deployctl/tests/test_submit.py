@@ -129,6 +129,16 @@ class TestSubmitRoad(DeployWorld):
         assert (verdict is None)
         assert ("deployedSource" in err)
 
+    def test_a_refused_patch_leaves_no_base_behind(self):
+        """`base.git` holds what is deployed.  A patch refused at the scope check never
+        deployed, so its un-vetted commit must not be retained -- the next deploy would
+        diff against a tree that was never applied."""
+        sha = self.revise(self.repo, **{"modules/nixos/x.nix": "x\n"})
+        verdict, _out, err = self.submit(self.patch_of(sha))
+        assert (verdict is None)
+        assert ("outside the deployctl allowlist" in err)
+        assert (not os.path.isdir(os.path.join(self.tool.state, "base.git")))
+
 
 class TestDeployedBaseCache(DeployWorld):
     """Patches apply onto what is deployed, not the build-time source.

@@ -149,6 +149,9 @@ class TestDeployRoad(DeployWorld):
         assert (not self.saw("reboot --when"))
         assert (not self.saw("systemd-run"))
         assert (Path(self.tool.state, "commit").read_text().strip() == self.deployed)
+        # The refusal happened before the switch, so the rollback record is untouched:
+        # a refusal that wrote one would claim a switch that never happened.
+        assert (not os.path.exists(os.path.join(self.tool.state, "rollback-previous")))
 
     def test_a_new_system_that_never_becomes_healthy_switches_back(self):
         self.revise(self.repo, **{"platforms/buildvm.nix": "two\n"})

@@ -32,7 +32,8 @@ pkgs.writeShellScriptBin name ''
       ;;
   esac
 
-  for bad in ';' '&' '|' '<' '>' '$' '`' '*'; do
+  for bad in ';' '&' '|' '<' '>' '$' '`' '*' '
+' '	'; do
     case "$cmd" in
       *"$bad"*)
         echo "deployctl gate: refusing a command containing '$bad'." >&2
@@ -40,6 +41,19 @@ pkgs.writeShellScriptBin name ''
         ;;
     esac
   done
+
+  # Fleet verbs (--toplevel/--switch-toplevel/--rollback) switch a host to an
+  # already-realized store closure with no patch vetting: they belong on a fleet
+  # host, where deployctl's own checks run as root. On the gate host an
+  # unprivileged guest must never reach them -- not as the first flag either --
+  # so refuse any deployctl call that mentions one, regardless of what sudoers
+  # grants root on this machine.
+  case "$cmd" in
+    *--toplevel* | *--switch-toplevel* | *--rollback*)
+      echo "deployctl gate: fleet verbs are refused on the gate host." >&2
+      exit 1
+      ;;
+  esac
 
   # Field splitting only: the command is already known to be a deployctl invocation with no
   # metacharacters, and globbing is off so a `*` in an argument could never match a file.
