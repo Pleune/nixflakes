@@ -27,14 +27,15 @@
 #
 # Deploy proof: a fully successful set pushes a tag at the built sha on
 # TAG_REMOTE (default the upstream repo) and records it in $STATE/tags.tsv.
-# The name encodes the trigger: the deploy workflow fires ONLY on pushes of
-# built-systems-main-* tags, and this script mints that prefix ONLY when the
-# built sha is main's tip.  Everything else — PR heads, feature branches —
-# gets built-systems-<set>-*: proof without a trigger.  So after you merge a
-# PR whose head I built, pushing built-systems-main-<ts> at main's tip is what
-# deploys it (FF merge = the same sha I built; rebase = new sha, identical
-# tree = identical store paths).  PUSH_TAG=0 suppresses; scripts/reconcile.sh
-# keeps tags and roots mirrored (and retries a failed push).
+# The deploy workflow (.forgejo/workflows/build.yaml) triggers on pushes to
+# main AND pushes of built-systems-* tags, gated on proof: it deploys only
+# main's tip, and only when a built-systems-* tag points AT the tip (a PR
+# head I built, FF-merged — the merge itself deploys) or at a commit with an
+# IDENTICAL tree (rebase merge: new sha, same store paths, cache serves
+# them).  A PR-head tag push fires once and skips instantly ("not on main");
+# merges nobody built skip in seconds instead of timing out on the publish
+# wait.  PUSH_TAG=0 suppresses; scripts/reconcile.sh keeps tags and roots
+# mirrored (and retries a failed push).
 #
 # Stamp: a --rev run that equals $STATE/stamps/<set> is a no-op, so a periodic
 # tick costs one `git fetch`.  FORCE=1 builds anyway.
@@ -90,8 +91,11 @@ export BUILD_SYSTEMS_LOCKED=1
 if [ -n "$REV" ]; then
   [ -d "$WORK" ] || git clone -q "$REPO" "$WORK"
   if ! git -C "$WORK" fetch -q origin "$REV" 2>/dev/null; then
-    echo "build-systems/$SET: fetch of $REV failed — skipped"
-    exit 0
+    # A failed --rev fetch used to "skip" with exit 0 — a silent no-op that
+    # looked like success downstream (the audit chain ran zero builds and still
+    # reported green).  Asking for a revision you cannot fetch is an error.
+    echo "build-systems/$SET: FATAL — fetch of $REV failed (ref does not exist upstream?)" >&2
+    exit 1
   fi
   sha="$(git -C "$WORK" rev-parse FETCH_HEAD)"
   stamp="$STATE/stamps/$SET"
@@ -158,18 +162,12 @@ if [ "$fail" -eq 0 ]; then
     # scripts/reconcile.sh retries the tag every night.
     if [ "${PUSH_TAG:-1}" = "1" ] && [ -n "$sha" ]; then
       TAG_REMOTE="${TAG_REMOTE:-ssh://git@git.pleunetowne.com:2223/mitchpleune/nixflakes.git}"
-      # Tag naming encodes the trigger: built-systems-main-* fires the deploy
-      # pipeline (the workflow triggers on exactly that prefix) and is minted
-      # ONLY when the built sha is main's tip.  Tags on PR heads keep the
-      # built-systems-<set>-* name and trigger nothing — the proof lives in
-      # tags.tsv; pushing built-systems-main-<ts> at main's tip after a merge
-      # is what deploys.
-      tip="$(git ls-remote "$TAG_REMOTE" refs/heads/main 2>/dev/null | cut -f1)"
-      if [ "$sha" = "$tip" ]; then
-        tag="built-systems-main-$(date -u +%Y%m%dT%H%M%SZ)"
-      else
-        tag="built-systems-$SET-$(date -u +%Y%m%dT%H%M%SZ)"
-      fi
+      # The deploy workflow triggers on main pushes AND built-systems-* tag
+      # pushes, gated on proof: deploys only main's tip, only when a tag
+      # points at the tip (FF merge) or at a same-tree commit (rebase merge).
+      # A PR-head tag push fires once and skips as "not on main".  One name
+      # for every set — the set name is provenance, the proof gate is the gate.
+      tag="built-systems-$SET-$(date -u +%Y%m%dT%H%M%SZ)"
       for t in $(awk -v s="$SET" -F'\t' '$1==s {print $3}' "$STATE/tags.tsv" 2>/dev/null); do
         git push "$TAG_REMOTE" ":refs/tags/$t" >/dev/null 2>&1 \
           && echo "build-systems/$SET: superseded tag $t deleted" \
