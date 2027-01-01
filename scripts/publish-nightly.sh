@@ -1,49 +1,54 @@
 #!/usr/bin/env bash
-# Nightly publish sweep on buildvm — AGENT-DRIVEN, not a systemd timer.
+# Nightly cache sweep: build the NIGHTLY UPDATE branch into the build VM's nix-serve cache.
 #
-# Builds origin/main — the revision CI actually deploys — through
-# publish-cache.sh, so the cache serves every host's toplevel closure and the
-# deploy jobs' host-side `nix copy` succeeds.  This script used to checkout the
-# nightly branch `flake-update`; that branch is gone, so the sweep quietly
-# exited 0 without building anything and every main-tip deploy failed with
-# "path is required, but there is no substituter that can build it".  A missing
-# target branch is now an error, not a silent skip.
+# Target = refs/heads/flake-update (the head the nightly flake-update automation
+# pushes and opens a PR from). The PR head tree IS main's tree after a squash
+# merge, so sweeping it means the merge's deploy jobs substitute immediately
+# instead of failing with "no substituter that can build it". main is not swept:
+# whatever merged was already swept while it was the open PR head.
 #
-# The Hermes nightly cron launches this in a BACKGROUND TERMINAL on buildvm
-# (nohup), so the run is visible (log under /home/builder/), killable by the
-# agent or Mitch mid-build, and never resurrects on reboot.  A systemd timer
-# doing multi-hour builds unattended was removed for exactly that reason:
-# `builder` cannot stop it between ticks.
-#
-# Usage (as builder on buildvm):  bash scripts/publish-nightly.sh [REF]  (default main)
-# Log convention when launched by the cron:
-#   nohup bash /var/lib/nix-drv-publish/nixflakes/scripts/publish-nightly.sh \
-#     > /home/builder/publish-nightly.log 2>&1 &
-set -u
-REPO=/var/lib/nix-drv-publish/nixflakes
-REF="${1:-main}"
-mkdir -p /var/lib/nix-drv-publish
+# Runs as the nixflakes-cache-sync.service on-target, and from the build VM via
+# the Hermes cron job (scripts/cache-sync-run.sh wraps this with the env that
+# job lacks: PATH, GC_ROOTS_DIR, git identity).
+set -euo pipefail
+REPO="${REPO:-https://git.pleunetowne.com/mitchpleune/nixflakes.git}"
+WORK="${WORK:-/var/lib/nix-drv-publish/nixflakes}"
+STAMP="${STAMP:-/var/lib/nix-drv-publish/update-stamp}"   # last swept head sha
+BRANCH="${BRANCH:-flake-update}"
+HEAVY_CORES="${HEAVY_CORES:-4}"
+LIGHT_CORES="${LIGHT_CORES:-12}"
+TOKEN_FILE="${TOKEN_FILE:-$HOME/.config/forgejo/token}"
 
-# The guest's slirp/L3MON path to the git host drops TLS connections
-# sporadically ("Unexpected TLS EOF (missing close_notify)") — retry before
-# giving up so a transient outage never burns the sweep.
-git_retry() {
-  for i in 1 2 3; do
-    "$@" && return 0
-    echo "git attempt $i failed; retrying in $((i*20))s" >&2
-    sleep "$((i*20))"
-  done
-  return 1
-}
+mkdir -p "$(dirname "$STAMP")"
+[ -d "$WORK" ] || git clone "$REPO" "$WORK"
+cd "$WORK"
 
-if [ ! -d "$REPO/.git" ]; then
-  git_retry git clone https://git.pleunetowne.com/mitchpleune/nixflakes "$REPO" || exit 1
+# Resolve the revision to sweep. Prefer the OPEN nightly PR's head sha (that is the
+# revision that will merge); fall back to the branch tip; absent both, do nothing.
+sha=""
+if git fetch -q origin "refs/heads/$BRANCH" 2>/dev/null; then
+  sha="$(git rev-parse FETCH_HEAD)"
 fi
-if git_retry git -C "$REPO" fetch origin "+refs/heads/$REF:refs/remotes/origin/$REF"; then
-  git -C "$REPO" checkout -B "$REF" "origin/$REF" || exit 1
-else
-  echo "no $REF branch on origin — nothing to publish" >&2
-  exit 1
+if [ -n "$TOKEN_FILE" ] && [ -f "$TOKEN_FILE" ] && command -v curl >/dev/null 2>&1; then
+  tok="$(cat "$TOKEN_FILE")"
+  prsha="$(curl -s -m 20 -H "Authorization: token $tok" \
+    "https://git.pleunetowne.com/api/v1/repos/${REPO#https://git.pleunetowne.com/}pulls?state=open&limit=20" \
+    | tr -d '\n' \
+    | sed -n 's/.*"head":{"label":"'"$BRANCH"'"[^}]*"sha":"\([0-9a-f]\{40\}\)".*/\1/p')" || true
+  [ -n "$prsha" ] && sha="$prsha"
 fi
-echo "publish-nightly: sweeping $REF at $(git -C "$REPO" log -1 --format='%h %s')"
-bash "$REPO/scripts/publish-cache.sh"
+if [ -z "$sha" ]; then
+  echo "no open $BRANCH PR and no origin/$BRANCH branch — nothing to sweep"
+  exit 0
+fi
+
+prev="$(cat "$STAMP" 2>/dev/null || echo "")"
+if [ "$prev" = "$sha" ]; then
+  echo "cache already at $BRANCH tip $sha — no-op"
+  exit 0
+fi
+
+git fetch -q origin "$sha" && git checkout -q FETCH_HEAD
+echo "building $BRANCH head $sha: $(git log -1 --format=%s | head -c 100)"
+
+bash scripts/publish-cache.sh && echo "$sha" > "$STAMP"
