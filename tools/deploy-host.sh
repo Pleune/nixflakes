@@ -25,10 +25,11 @@ echo "$host toplevel: $SYS"
 
 # A narinfo is the cache's own signed statement that it serves this path, so a
 # 404 here means "buildvm has not built this revision yet".  buildvm builds the
-# nightly update branch ahead of the merge (nixflakes-cache-sync +
-# scripts/publish-nightly.sh), and a squash merge keeps that tree, so the
-# revision a deploy needs is normally already in the cache.  When a merge lands
-# mid-sweep it is not a failure — wait for the sweep instead of redeploying red.  CACHE_WAIT/CACHE_POLL tune the ceiling; a revision buildvm
+# nightly update revision ahead of the merge (scripts/build-systems.sh set
+# `update`), and a squash merge keeps that tree, so the revision a deploy needs
+# is normally already in the cache.  When a merge lands mid-sweep it is not a
+# failure — wait for the sweep instead of redeploying red.  CACHE_WAIT/CACHE_POLL
+# tune the ceiling; a revision buildvm
 # will *never* build (a deleted host, a typo'd platform) still fails, just after
 # the ceiling.
 NAME="$(basename "$SYS")"
@@ -38,7 +39,7 @@ elapsed=0
 while ! curl -sf -o /dev/null "$CACHE/$NAME.narinfo"; do
   if [ "$elapsed" -ge "$WAIT" ]; then
     echo "::error::$CACHE does not serve $NAME after ${WAIT}s — buildvm has not built this revision."
-    echo "  Fix: on buildvm as builder — bash scripts/publish-cache.sh $host"
+    echo "  Fix: on buildvm as builder — bash scripts/build-systems.sh current $host"
     exit 1
   fi
   echo "waiting for buildvm to publish $NAME ($elapsed/${WAIT}s elapsed)"

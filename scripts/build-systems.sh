@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# build-systems.sh — build every platform's toplevel closure on the build VM so
+# nix-serve-ng publishes it, and keep those closures GC-rooted.  CI deploy jobs
+# never build: a host runs `nix copy --from <this cache>` and activates, so the
+# revision a deploy targets has to have been built here first.
+#
+# Usage: build-systems.sh [SET] [--rev REV] [host ...]
+#   SET     root set to maintain (default: current).  Roots are named
+#           "<set>-<host>-toplevel", so two revisions can be protected at once
+#           without fighting over the same root names.  The fleet convention is:
+#             current — what deploys run against today (origin/main tip)
+#             update  — the nightly update revision, i.e. the open flake-update
+#                       PR head, which becomes main's tree when it squash-merges
+#   --rev   git revision to build (fetched into $WORK, then that checkout's own
+#           copy of this script runs, so a revision builds with its own tooling).
+#           Omit it to build the tree you are standing in.
+#   host    restrict to these platforms (default: the fleet list below)
+#
+# Example — the two sets the agent maintains nightly:
+#   bash scripts/build-systems.sh current --rev "$(git rev-parse origin/main)"
+#   bash scripts/build-systems.sh update  --rev "$flake_update_pr_head_sha"
+#
+# Stamp: a --rev run that equals $STATE/stamps/<set> is a no-op, so a periodic
+# tick costs one `git fetch`.  FORCE=1 builds anyway.
+#
+# Root discipline (see tools/gc-roots.sh):
+#   - heavy closures are rooted the moment chunk-build lands them
+#     (GC_ROOTS_DIR is exported; chunk-build does the acquire),
+#   - each toplevel gets a STAGED root (<name>.new) as soon as it builds, so the
+#     live root still points at the previous closure while the new one is built,
+#   - only after EVERY platform succeeds do we commit the staged roots, which
+#     atomically drops the old set's protection once the new sweep is complete.
+#     A failed run leaves old roots intact and partial new paths staged — never
+#     unprotected.  A commit that fails reports failure: the weekly GC would
+#     otherwise collect the closures this cache just published.
+#
+# Per-host tolerance: one failing platform does not abandon the rest (a partial
+# cache still lets the other hosts' deploys run), and the exit code is non-zero.
+set -uo pipefail
+
+if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then SET="$1"; shift; else SET="current"; fi
+REV=""
+HOSTS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rev) REV="${2:?--rev needs a revision}"; shift 2 ;;
+    *) HOSTS+=("$1"); shift ;;
+  esac
+done
+SCRIPT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+export GC_ROOTS_DIR="${GC_ROOTS_DIR:-/nix/var/nix/gcroots/nixflakes-cache}"
+HEAVY_CORES="${HEAVY_CORES:-4}"
+LIGHT_CORES="${LIGHT_CORES:-12}"
+REPO="${REPO:-https://git.pleunetowne.com/mitchpleune/nixflakes.git}"
+WORK="${WORK:-/var/lib/nix-drv-publish/nixflakes}"
+
+STATE="${PUBLISH_STATE_DIR:-/var/lib/nix-drv-publish}"
+mkdir -p "$STATE" 2>/dev/null || STATE="${TMPDIR:-/tmp}"
+mkdir -p "$STATE/stamps" 2>/dev/null || true
+
+# One sweep at a time: build-everything takes hours after a big bump, and two
+# sweeps racing would fight over the same store and roots.  A --rev run delegates
+# to the checked-out revision's own copy of this script, which would otherwise
+# block on the lock this process already holds — BUILD_SYSTEMS_LOCKED says "the
+# lock is held by an ancestor", so only the outermost run contends for it.
+LOCK="$STATE/build-systems.lock"
+if [ "${BUILD_SYSTEMS_LOCKED:-}" != "1" ]; then
+  exec 9>"$LOCK" || exit 1
+  flock -n 9 || { echo "build-systems: another run holds $LOCK — skipping"; exit 1; }
+fi
+export BUILD_SYSTEMS_LOCKED=1
+
+if [ -n "$REV" ]; then
+  [ -d "$WORK" ] || git clone -q "$REPO" "$WORK"
+  if ! git -C "$WORK" fetch -q origin "$REV" 2>/dev/null; then
+    echo "build-systems/$SET: fetch of $REV failed — skipped"
+    exit 0
+  fi
+  sha="$(git -C "$WORK" rev-parse FETCH_HEAD)"
+  stamp="$STATE/stamps/$SET"
+  if [ "${FORCE:-0}" != "1" ] && [ "$(cat "$stamp" 2>/dev/null || echo "")" = "$sha" ]; then
+    echo "build-systems/$SET: cache already at $sha — no-op"
+    exit 0
+  fi
+  git -C "$WORK" checkout -q FETCH_HEAD
+  echo "build-systems/$SET: building $sha — $(git -C "$WORK" log -1 --format=%s | head -c 100)"
+  # Run the checked-out revision's own copy, without a REV, and stamp on success.
+  bash "$WORK/scripts/build-systems.sh" "$SET" "${HOSTS[@]+"${HOSTS[@]}"}"
+  rc=$?
+  [ "$rc" -eq 0 ] && echo "$sha" > "$stamp" && echo "build-systems/$SET: stamped $sha"
+  exit "$rc"
+fi
+
+cd "$SCRIPT_ROOT"
+
+if [[ ${#HOSTS[@]} -eq 0 ]]; then
+  HOSTS=(git immich nextcloud notes llm jump nas git-runner1)
+fi
+
+fail=0
+for host in "${HOSTS[@]}"; do
+  echo "== $SET/$host =="
+  TOP=".#nixosConfigurations.${host}.config.system.build.toplevel"
+  if python3 tools/chunk-build.py "$TOP" "$HEAVY_CORES" "$LIGHT_CORES" --run; then
+    OUT=$(nix eval --accept-flake-config --no-update-lock-file --raw "$TOP")
+    bash tools/gc-roots.sh acquire "${SET}-${host}-toplevel" "$OUT" || fail=1
+    echo "BUILT $host -> $OUT"
+  else
+    echo "BUILD-FAIL $host"
+    fail=1
+  fi
+done
+
+if [ "$fail" -eq 0 ]; then
+  for host in "${HOSTS[@]}"; do
+    bash tools/gc-roots.sh commit "${SET}-${host}-toplevel" || fail=1
+  done
+  if [ "$fail" -eq 0 ]; then
+    echo "build-systems: set '$SET' — ${#HOSTS[@]} platforms built, rooted, and published"
+  else
+    echo "build-systems: set '$SET' — root commit failed on at least one host — staged roots kept"
+  fi
+else
+  echo "build-systems: set '$SET' had failures — staged roots kept, old closures still protected"
+fi
+exit "$fail"

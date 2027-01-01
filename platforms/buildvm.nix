@@ -411,8 +411,8 @@ in
     # $GC_ROOTS_DIR, which must live inside /nix/var/nix/gcroots because that
     # tree is the only thing the collector scans (roots elsewhere protect
     # nothing), tools/chunk-build.py roots
-    # each heavy closure output as it builds, and scripts/publish-cache.sh
-    # commits the nightly sweep's roots only after every host built.  The
+    # each heavy closure output as it builds, and scripts/build-systems.sh
+    # commits a root set's links only after every host in that set built.  The
     # 2026-12-31 wipe of 30K unrooted paths (the age cutoff did not help:
     # daemon-built paths carry epoch atimes) is why published closures must
     # carry roots, not just freshness.
@@ -600,16 +600,19 @@ in
 
     # The cache must serve the revisions CI deploy jobs will ask for, because
     # those jobs never build: a revision that was never built here deploys red.
-    # The sweep is scripts/publish-nightly.sh, run by the Hermes agent's nightly
-    # job — NOT by a systemd timer.  Nothing in this machine's config schedules
-    # the cache refill: the agent decides when to build, can be interrupted, and
-    # reports the verdict, which a timer on a headless VM cannot do.
+    # The sweep is scripts/build-systems.sh, run by the Hermes agent — NOT by a
+    # systemd timer.  Nothing in this machine's config schedules the cache refill:
+    # the agent decides when to build, can be interrupted, and reports a verdict,
+    # which a timer on a headless VM cannot do.
     #
-    # What it sweeps: origin/main (what already-merged deploys run against) and
-    # the nightly update revision — the head of the open flake-update PR, falling
-    # back to origin/flake-update — because a squash merge keeps that head's
-    # tree, so the merge's deploy jobs substitute from paths already served.
-    # Each target has its own stamp, so unchanged ticks cost one `git fetch`.
+    # It maintains two root sets, so two revisions are protected at once:
+    #   current — origin/main tip, what already-merged deploys run against
+    #   update  — the nightly update revision, i.e. the head of the open
+    #             flake-update PR (falling back to origin/flake-update), which is
+    #             main's tree after a squash merge, so the merge's deploy jobs
+    #             substitute from paths already served.
+    # `build-systems.sh <set> --rev <sha>` builds one set; its stamp makes an
+    # unchanged tick cost one `git fetch`, and FORCE=1 rebuilds on demand.
     # It builds every host toplevel with GC roots, so nix-serve above publishes
     # complete closures that hosts pull and activate themselves.
     #

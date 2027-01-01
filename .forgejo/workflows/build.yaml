@@ -5,9 +5,9 @@ on:
       - main
 
 # Deploy architecture ("buildvm builds everything, hosts pull and activate"):
-# buildvm is the build farm — the agent-driven publish sweep
-# (scripts/publish-nightly.sh -> scripts/publish-cache.sh, launched by the
-# nightly Hermes cron) builds every host toplevel into the root store and
+# buildvm is the build farm — the agent-driven sweep
+# (scripts/build-systems.sh, launched by the nightly Hermes cron) builds every
+# host toplevel into the root store and
 # publishes it to the signed cache at http://buildvm.home.pleunetowne.com:5000.
 # Deploy jobs on the runner NEVER BUILD: they run tools/deploy-host.sh, which
 # evals the toplevel outPath, probes the cache for it (a miss fails fast with an
@@ -85,7 +85,7 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # buildvm built this revision (scripts/build-systems.sh); the runner only
           # evals the path and probes the cache.  The host pulls the closure and
           # activates through deployctl — health-guarded, with rollback + purge on a
           # sick generation — so exit 0 here is a health proof, not just a switch.
@@ -106,7 +106,7 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # buildvm built this revision (scripts/build-systems.sh); the runner only
           # evals the path and probes the cache.  The host pulls the closure and
           # activates through deployctl — health-guarded, with rollback + purge on a
           # sick generation — so exit 0 here is a health proof, not just a switch.
@@ -127,7 +127,7 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # buildvm built this revision (scripts/build-systems.sh); the runner only
           # evals the path and probes the cache.  The host pulls the closure and
           # activates through deployctl — health-guarded, with rollback + purge on a
           # sick generation — so exit 0 here is a health proof, not just a switch.
@@ -148,7 +148,7 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # buildvm built this revision (scripts/build-systems.sh); the runner only
           # evals the path and probes the cache.  The host pulls the closure and
           # activates through deployctl — health-guarded, with rollback + purge on a
           # sick generation — so exit 0 here is a health proof, not just a switch.
@@ -169,7 +169,7 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # buildvm built this revision (scripts/build-systems.sh); the runner only
           # evals the path and probes the cache.  The host pulls the closure and
           # activates through deployctl — health-guarded, with rollback + purge on a
           # sick generation — so exit 0 here is a health proof, not just a switch.
@@ -190,7 +190,7 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # buildvm built this revision (scripts/build-systems.sh); the runner only
           # evals the path and probes the cache.  The host pulls the closure and
           # activates through deployctl — health-guarded, with rollback + purge on a
           # sick generation — so exit 0 here is a health proof, not just a switch.
