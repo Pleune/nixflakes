@@ -448,14 +448,6 @@ in
     # Turnstile) accept the agent-driven browser — stock Chromium fails their attestation.
     # Runs as any user since /opt is world-readable.
     systemd.tmpfiles.rules = [
-      # The cache's GC roots, inside the tree nix actually scans.  Declared here rather
-      # than created by hand: /nix/var/nix/gcroots is root-owned, and a directory the
-      # cache depends on must arrive with the generation that uses it — otherwise every
-      # sweep either needs a sudo nobody is in front of, or roots in a location nix
-      # never looks at.  Owner builder so the agent-run sweep writes links without
-      # privileges; group `users` because tmpfiles exits 65 on a group it cannot
-      # resolve, and `-` age so nothing ever prunes a protection.
-      "d /nix/var/nix/gcroots/nixflakes-cache 0755 ${userName} users -"
       # pi's declared provider catalog (environment.etc above) grafted into the builder
       # user's pi state dir, which mitchpi's jail bind-mounts; L+ replaces any hand-written
       # file so the declaration wins on every boot.  The group is `users` — NixOS puts
@@ -613,23 +605,32 @@ in
     # the agent decides when to build, can be interrupted, and reports a verdict,
     # which a timer on a headless VM cannot do.
     #
-    # It maintains two root sets, so two revisions are protected at once:
+    # It maintains root sets, so several revisions are protected at once:
     #   current — origin/main tip, what already-merged deploys run against
     #   update  — the nightly update revision, i.e. the head of the open
-    #             flake-update PR (falling back to origin/flake-update), which is
-    #             main's tree after a squash merge, so the merge's deploy jobs
-    #             substitute from paths already served.
-    # `build-systems.sh <set> --rev <sha>` builds one set; its stamp makes an
-    # unchanged tick cost one `git fetch`, and FORCE=1 rebuilds on demand.
-    # It builds every host toplevel with GC roots, so nix-serve above publishes
-    # complete closures that hosts pull and activate themselves.
+    #             flake-update PR (falling back to origin/flake-update), which
+    #             becomes main's tree when the PR merges, so the merge's deploy
+    #             jobs substitute from paths already served.
+    #   pr<N>   — an open PR head built on request (a chat "build this PR"),
+    #             protected until scripts/reconcile.sh retires it after the merge.
+    # `build-systems.sh <set> --rev <sha>` builds one set, and on success pushes
+    # the built-systems-* tag the deploy workflow gates on (see build.yaml); its
+    # stamp makes an unchanged tick cost one `git fetch`, and FORCE=1 rebuilds on
+    # demand.  It builds every host toplevel with GC roots, so nix-serve above
+    # publishes complete closures that hosts pull and activate themselves.
     #
-    # One host fact the agent owns because no unit provisions it: the scratch
-    # checkout /var/lib/nix-drv-publish.  The GC-roots directory is NOT a manual
-    # step — systemd.tmpfiles.rules declares it, builder-owned, on every switch.
-    # tools/gc-roots.sh refuses any directory outside the scanned tree, so until
-    # this generation is running the sweep roots in a fallback location and says so
-    # loudly instead of quietly rooting nothing.
+    # GC roots need no platform provisioning: tools/gc-roots.sh writes
+    # nix-store --add-root links in the builder's state directory
+    # (~/.local/state/nix/gcroots/nixflakes), and the --add-root registrar entry
+    # under /nix/var/nix/gcroots/auto protects the closure wherever the link
+    # lives (proven on this daemon).  A platform-declared /nix directory would
+    # buy a guarantee that is the registrar's job, at the cost of coupling the
+    # cache's protections to a generation switch that need not happen.  The
+    # sweep still runs through tools/gc-roots.sh because that is where root
+    # visibility is verified against the daemon instead of assumed from files on
+    # disk, and scripts/reconcile.sh keeps roots and built-systems tags mirrored.
+    # The other host fact the agent owns because no unit provisions it is the
+    # scratch checkout /var/lib/nix-drv-publish.
     system.stateVersion = "25.05";
   };
 }
