@@ -1,75 +1,100 @@
+# The deploy pipeline.  Two triggers, one proof-based gate:
+#
+#   push: tags built-systems-*   — the agent's build+protect pulse: pushing a
+#     proof tag at main's tip deploys it (nightly sweep, or chat-driven).
+#   push: branches main          — merges: an FF merge lands the very commit
+#     the agent built and tagged, so the merge itself deploys; a rebase merge
+#     lands a new sha whose TREE is identical to a tagged commit (identical
+#     tree = identical store paths = the cache already serves it).  A merge
+#     nobody built carries no proof and skips in seconds — no jobs sitting on
+#     the 3600s publish timeout.
+#
+# Gate on any event:
+#   1. the commit must be on main and BE main's tip — an ancestor tag from a
+#      superseded revision must not roll hosts back;
+#   2. proof: a built-systems-* tag points AT the commit (FF merge, tip tag)
+#      or at a commit with an identical tree (rebase merge).
+# workflow_dispatch is the operator override: deploys HEAD without proof.
 name: nixflakes deploy
-# The pipeline is a plain list of deploy jobs with no gate step: the ONLY
-# trigger is a push of a built-systems-main-* tag, and scripts/build-systems.sh
-# mints that name exclusively on main's tip, only after a clean fleet build
-# whose GC roots are live.  A run of this workflow therefore MEANS: buildvm
-# built the fleet at this commit, verified its GC roots, and the commit is on
-# main.  There is nothing left to check.
-#
-# There is deliberately no check job.  A tagged commit has already passed every
-# audit the old check job ran — building the whole fleet from source on buildvm
-# IS the check, and unmerged PR revisions are checked by check-pr.yaml on the
-# PR event itself.
-#
-# How deploys fire (every deploy = one tag push at main's tip, by whoever
-# builds+protects the revision):
-#   - nightly sweep: builds main's tip, roots it, pushes built-systems-main-<ts>
-#     -> this workflow runs and deploys
-#   - chat-driven PR build: the set at the PR head is tagged
-#     built-systems-pr<N>-<ts> (proof, triggers nothing).  When you merge it
-#     (FF lands the same sha on main; rebase gives a new sha with identical
-#     tree = identical store paths), the agent pushes built-systems-main-<ts>
-#     at main's tip -> deploy fires
-#   - workflow_dispatch (Forgejo has no rerun API): deploys the dispatched sha;
-#     tools/deploy-host.sh fail-fasts if the builder cache cannot serve it, so
-#     dispatching an unbuilt commit is a loud red run, never a silent one.
-#
-# Tags never trigger anything before they are at main's tip, so PR builds and
-# other branches can never start a deploy run.
 
 on:
   push:
+    branches:
+      - main
     tags:
-      # Minted only on main's tip by scripts/build-systems.sh / reconcile.sh.
-      # Pre-merge PR-set tags are named built-systems-pr<N>-*, so tagging a
-      # PR head triggers nothing: this pipeline only ever runs for main.
-      - 'built-systems-main-*'
+      - built-systems-*
   workflow_dispatch:
-
-env:
-  NIX_CONFIG: |-
-    extra-substituters = http://buildvm.home.pleunetowne.com:5000
-    extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
-  GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
 
 jobs:
   deploy:
-    runs-on: nix
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         host: [git, immich, nextcloud, notes, llm, jump]
+        boot: ["0"]
+        reboot: ["0"]
         include:
-          # nas is boot-installed; git-runner1 additionally schedules its own
-          # reboot because it runs this very job (tools/deploy-host.sh).
           - host: nas
-            boot: '1'
+            boot: "1"
+            reboot: "0"
           - host: git-runner1
-            boot: '1'
-            reboot: '1'
+            boot: "1"
+            reboot: "1"
     env:
+      # The runner's own nix gets the cache as a substituter plus the buildvm
+      # public key — without it the runner would build the whole system from
+      # scratch instead of downloading the cached paths.  NOTE: this env is
+      # runner-side only; trust on the TARGET host comes from the bootstrap
+      # options inside tools/deploy-host.sh.
+      NIX_CONFIG: |
+        extra-substituters = http://buildvm.home.pleunetowne.com:5000
+        extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
+      DEPLOY_SSH_OPTS: "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null"
+      # nas reboots on its own via deployctl's armed guard, so its switch must
+      # NOT also reboot.  git-runner1 predates deployctl (boot-only) and must.
       DEPLOY_MODE: "${{ matrix.boot == '1' && 'boot' || 'switch' }}"
-      DEPLOY_REBOOT: "${{ matrix.reboot == '1' && '1' || '0' }}"
+      DEPLOY_REBOOT: "${{ matrix.reboot }}"
     steps:
       - uses: actions/checkout@v3
 
-      - name: Deploy
+      - name: Deploy if main's tip is built+protected
         run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key
           chmod 600 deploy.key
-          bash tools/deploy-host.sh '${{ matrix.host }}' '${{ github.sha }}'
-
-      - name: Tag deploy
-        run: |
-          git tag -f deploy-${{ matrix.host }}
-          git push origin deploy-${{ matrix.host }} --force
+          SHA='${{ github.sha }}'
+          if [ '${{ github.event_name }}' = "workflow_dispatch" ]; then
+            PROOF="manual dispatch (operator override)"
+          else
+            git fetch -q origin refs/heads/main
+            TIP="$(git rev-parse FETCH_HEAD)"
+            if [ "$SHA" != "$TIP" ]; then
+              if git merge-base --is-ancestor "$SHA" "$TIP" 2>/dev/null; then
+                echo "SKIP: $SHA is an ancestor of main but not the tip ($TIP) — deploying a superseded revision would roll hosts back"
+              else
+                echo "SKIP: $SHA is not on main (pre-merge proof tag on a PR head)"
+              fi
+              exit 0
+            fi
+            PROOF=""
+            TIP_TREE="$(git rev-parse "$SHA^{tree}")"
+            while read -r tsha tref; do
+              if [ "$tsha" = "$SHA" ]; then
+                PROOF="built-systems tag points at main's tip"
+                break
+              fi
+              git fetch -q origin "$tref" 2>/dev/null || continue
+              if [ "$(git rev-parse 'FETCH_HEAD^{tree}' 2>/dev/null)" = "$TIP_TREE" ]; then
+                PROOF="built-systems tag $tref is on commit $tsha with an identical tree (rebase merge — same store paths, cache serves them)"
+                break
+              fi
+            done < <(git ls-remote origin 'refs/tags/built-systems-*' | grep -v '\^{}$')
+            if [ -z "$PROOF" ]; then
+              echo "SKIP: main's tip $SHA has no built-systems proof — nobody built+protected it; the nightly sweep will build, cache, tag, and deploy it"
+              exit 0
+            fi
+          fi
+          echo "PROOF: $PROOF — deploying $SHA to ${{ matrix.host }}"
+          bash tools/deploy-host.sh '${{ matrix.host }}' "$SHA"
+          git tag -f "deploy-${{ matrix.host }}" "$SHA"
+          git push --force origin "refs/tags/deploy-${{ matrix.host }}"
