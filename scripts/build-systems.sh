@@ -11,8 +11,10 @@
 #             current — what deploys run against today (origin/main tip)
 #             update  — the nightly update revision, i.e. the open flake-update
 #                       PR head, which becomes main's tree when it squash-merges
-#   --rev   git revision to build (fetched into $WORK, then that checkout's own
-#           copy of this script runs, so a revision builds with its own tooling).
+#   --rev   git revision to build: it is fetched and checked out into $WORK, then
+#           built with THIS copy of the tooling.  Tooling is a build driver, not
+#           part of the closure, so a revision does not need its own script to be
+#           swept — that coupling is what made an unmerged branch unsweepable.
 #           Omit it to build the tree you are standing in.
 #   host    restrict to these platforms (default: the fleet list below)
 #
@@ -85,14 +87,10 @@ if [ -n "$REV" ]; then
   fi
   git -C "$WORK" checkout -q FETCH_HEAD
   echo "build-systems/$SET: building $sha — $(git -C "$WORK" log -1 --format=%s | head -c 100)"
-  # Run the checked-out revision's own copy, without a REV, and stamp on success.
-  bash "$WORK/scripts/build-systems.sh" "$SET" "${HOSTS[@]+"${HOSTS[@]}"}"
-  rc=$?
-  [ "$rc" -eq 0 ] && echo "$sha" > "$stamp" && echo "build-systems/$SET: stamped $sha"
-  exit "$rc"
+  TREE="$WORK"
 fi
 
-cd "$SCRIPT_ROOT"
+cd "${TREE:-$SCRIPT_ROOT}"
 
 if [[ ${#HOSTS[@]} -eq 0 ]]; then
   HOSTS=(git immich nextcloud notes llm jump nas git-runner1)
@@ -121,7 +119,19 @@ if [ "$fail" -eq 0 ]; then
   else
     echo "build-systems: set '$SET' — root commit failed on at least one host — staged roots kept"
   fi
+
+# The set is protected now, so roots that no live set references are dead weight
+# (a root is a promise, not a log).  Pruning is advisory: a sweep that built and
+# rooted is a success even when the prune cannot decide, and stale heavy-* roots
+# are reported rather than dropped — see tools/gc-roots.sh.
+bash "$SCRIPT_ROOT/tools/gc-roots.sh" prune || echo "build-systems: prune reported a problem (non-fatal)"
 else
   echo "build-systems: set '$SET' had failures — staged roots kept, old closures still protected"
+fi
+
+# A --rev run only earns its stamp when the whole set built and was committed:
+# stamping a partial sweep would make the next tick skip work it still owes.
+if [ -n "${sha:-}" ] && [ "$fail" -eq 0 ]; then
+  echo "$sha" > "$stamp" && echo "build-systems/$SET: stamped $sha"
 fi
 exit "$fail"
