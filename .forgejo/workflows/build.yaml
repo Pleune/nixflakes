@@ -5,24 +5,29 @@ on:
       - main
 
 # Deploy architecture ("buildvm builds everything, hosts pull and activate"):
-# buildvm is the build farm — the nightly tier and the agent-driven publish
-# sweep (scripts/publish-nightly.sh, launched by the nightly Hermes cron)
-# build every host toplevel and publish it to the
-# signed cache at http://buildvm.home.pleunetowne.com:5000.  Deploy jobs on the
-# runner NEVER BUILD: they eval the toplevel outPath, ssh to the host, run
-# `nix copy --from <buildvm cache>` there, then activate on the host.  Switching
-# hosts go through `deployctl --toplevel $SYS --sha <rev>` — the same guarded
-# sequence the ai gate uses (pin the running generation, arm a guard reboot,
-# switch in a transient unit, poll health, roll back and purge on failure;
-# modules/nixos/deploy publishes each host's health probe).  Bare-metal hosts
-# that are only *boot-installed* (nas) or switch themselves via a timed reboot
-# (git-runner1, which runs these jobs) keep `switch-to-configuration boot`.  If
-# the cache is behind the pushed revision the job fails fast with an explicit
-# message instead of silently compiling the world on the runner.  These NIX_CONFIG
-# overrides beat the host nix.conf only because the daemon trusts the job
-# containers (platforms/git-runner1.nix: trusted-users += uid:0).  The runner
-# no longer serves a cache itself — nix.pleunetowne.com should forward to
-# buildvm, never back to this host.
+# buildvm is the build farm — the agent-driven publish sweep
+# (scripts/publish-nightly.sh -> scripts/publish-cache.sh, launched by the
+# nightly Hermes cron) builds every host toplevel into the root store and
+# publishes it to the signed cache at http://buildvm.home.pleunetowne.com:5000.
+# Deploy jobs on the runner NEVER BUILD: they run tools/deploy-host.sh, which
+# evals the toplevel outPath, probes the cache for it (a miss fails fast with an
+# explicit "build this revision on buildvm" message instead of silently
+# compiling the world on the runner), sshes to the host to `nix copy --from
+# <buildvm cache>`, and activates there.  Switching hosts activate through
+# `deployctl --toplevel $SYS --sha <rev>` — the same guarded sequence the ai gate
+# uses (pin the running generation, arm a guard reboot, switch in a transient
+# unit, poll health, roll back and purge on failure; modules/nixos/deploy
+# publishes each host's health probe, so exit 0 is a health proof and the
+# deploy-* tag is trustworthy).  A host whose running generation predates that
+# module has no deployctl and no probe, so it cannot guard its own first switch
+# — deploy-host.sh does that one activation with plain switch-to-configuration,
+# which installs the guard, and every deploy after it is guarded.  Bare-metal
+# hosts that are only *boot-installed* (nas) or switch themselves via a timed
+# reboot (git-runner1, which runs these jobs) keep `switch-to-configuration
+# boot`.  These NIX_CONFIG overrides beat the host nix.conf only because the
+# daemon trusts the job containers (platforms/git-runner1.nix: trusted-users +=
+# uid:0).  The runner no longer serves a cache itself — nix.pleunetowne.com
+# should forward to buildvm, never back to this host.
 env:
   NIX_CONFIG: |
     extra-substituters = http://buildvm.home.pleunetowne.com:5000
@@ -80,21 +85,11 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Pull the closure on the target itself from the build VM cache;
-          # deploy-rs's nix-copy below then transfers only what is missing.
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.git.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@git.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          # The guarded verb: pin the running generation, arm the guard reboot, switch in a
-          # transient unit, poll health, and roll back + purge on failure.  Exit 0 means the
-          # host is healthy on the new system, so the tag below is trustworthy.
-          ssh -i deploy.key -o StrictHostKeychecking=no root@git.home.pleunetowne.com \
-            "deployctl --toplevel '$SYS' --sha '${{ github.sha }}'"
+          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # evals the path and probes the cache.  The host pulls the closure and
+          # activates through deployctl — health-guarded, with rollback + purge on a
+          # sick generation — so exit 0 here is a health proof, not just a switch.
+          bash tools/deploy-host.sh git '${{ github.sha }}'
       - name: Tag deploy
         run: |
           git config user.name "$(git log -1 --pretty=format:'%an')"
@@ -111,19 +106,11 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.immich.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@immich.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          # The guarded verb: pin the running generation, arm the guard reboot, switch in a
-          # transient unit, poll health, and roll back + purge on failure.  Exit 0 means the
-          # host is healthy on the new system, so the tag below is trustworthy.
-          ssh -i deploy.key -o StrictHostKeychecking=no root@immich.home.pleunetowne.com \
-            "deployctl --toplevel '$SYS' --sha '${{ github.sha }}'"
+          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # evals the path and probes the cache.  The host pulls the closure and
+          # activates through deployctl — health-guarded, with rollback + purge on a
+          # sick generation — so exit 0 here is a health proof, not just a switch.
+          bash tools/deploy-host.sh immich '${{ github.sha }}'
       - name: Tag deploy
         run: |
           git config user.name "$(git log -1 --pretty=format:'%an')"
@@ -140,19 +127,11 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.nextcloud.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@nextcloud.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          # The guarded verb: pin the running generation, arm the guard reboot, switch in a
-          # transient unit, poll health, and roll back + purge on failure.  Exit 0 means the
-          # host is healthy on the new system, so the tag below is trustworthy.
-          ssh -i deploy.key -o StrictHostKeychecking=no root@nextcloud.home.pleunetowne.com \
-            "deployctl --toplevel '$SYS' --sha '${{ github.sha }}'"
+          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # evals the path and probes the cache.  The host pulls the closure and
+          # activates through deployctl — health-guarded, with rollback + purge on a
+          # sick generation — so exit 0 here is a health proof, not just a switch.
+          bash tools/deploy-host.sh nextcloud '${{ github.sha }}'
       - name: Tag deploy
         run: |
           git config user.name "$(git log -1 --pretty=format:'%an')"
@@ -169,19 +148,11 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.llm.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@llm.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          # The guarded verb: pin the running generation, arm the guard reboot, switch in a
-          # transient unit, poll health, and roll back + purge on failure.  Exit 0 means the
-          # host is healthy on the new system, so the tag below is trustworthy.
-          ssh -i deploy.key -o StrictHostKeychecking=no root@llm.home.pleunetowne.com \
-            "deployctl --toplevel '$SYS' --sha '${{ github.sha }}'"
+          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # evals the path and probes the cache.  The host pulls the closure and
+          # activates through deployctl — health-guarded, with rollback + purge on a
+          # sick generation — so exit 0 here is a health proof, not just a switch.
+          bash tools/deploy-host.sh llm '${{ github.sha }}'
       - name: Tag deploy
         run: |
           git config user.name "$(git log -1 --pretty=format:'%an')"
@@ -198,19 +169,11 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.jump.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@jump.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          # The guarded verb: pin the running generation, arm the guard reboot, switch in a
-          # transient unit, poll health, and roll back + purge on failure.  Exit 0 means the
-          # host is healthy on the new system, so the tag below is trustworthy.
-          ssh -i deploy.key -o StrictHostKeychecking=no root@jump.home.pleunetowne.com \
-            "deployctl --toplevel '$SYS' --sha '${{ github.sha }}'"
+          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # evals the path and probes the cache.  The host pulls the closure and
+          # activates through deployctl — health-guarded, with rollback + purge on a
+          # sick generation — so exit 0 here is a health proof, not just a switch.
+          bash tools/deploy-host.sh jump '${{ github.sha }}'
       - name: Tag deploy
         run: |
           git config user.name "$(git log -1 --pretty=format:'%an')"
@@ -227,19 +190,11 @@ jobs:
       - name: Deploy
         run: |
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.notes.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@notes.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          # The guarded verb: pin the running generation, arm the guard reboot, switch in a
-          # transient unit, poll health, and roll back + purge on failure.  Exit 0 means the
-          # host is healthy on the new system, so the tag below is trustworthy.
-          ssh -i deploy.key -o StrictHostKeychecking=no root@notes.home.pleunetowne.com \
-            "deployctl --toplevel '$SYS' --sha '${{ github.sha }}'"
+          # buildvm built this revision (scripts/publish-cache.sh); the runner only
+          # evals the path and probes the cache.  The host pulls the closure and
+          # activates through deployctl — health-guarded, with rollback + purge on a
+          # sick generation — so exit 0 here is a health proof, not just a switch.
+          bash tools/deploy-host.sh notes '${{ github.sha }}'
       - name: Tag deploy
         run: |
           git config user.name "$(git log -1 --pretty=format:'%an')"
