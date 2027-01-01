@@ -40,9 +40,14 @@ case "$cmd" in
   commit)
     name="$2"
     [[ -L "$ROOTS_DIR/$name.new" ]] || { echo "gc-roots: no staged root for $name" >&2; exit 1; }
-    # mv is atomic within one dir: between the two moments both old and new
-    # roots exist, so the old closure is never unprotected while un-replaced.
-    mv -f "$ROOTS_DIR/$name.new" "$ROOTS_DIR/$name"
+    target="$(readlink -f "$ROOTS_DIR/$name.new")"
+    # Register the new closure under the live name first.  nix's auto-root
+    # points at the *file* you handed --add-root, so renaming a staged link
+    # would leave the entry dangling and the closure unprotected; and the
+    # staged link stays in place until the live entry exists, so there is no
+    # window where nothing protects the new closure.
+    nix-store --realise "$target" --add-root "$ROOTS_DIR/$name" >/dev/null
+    rm -f "$ROOTS_DIR/$name.new"
     echo "gc-roots: committed $name -> $(readlink -f "$ROOTS_DIR/$name")"
     ;;
   drop)
