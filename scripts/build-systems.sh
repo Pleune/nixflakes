@@ -26,15 +26,15 @@
 #     # scripts/reconcile.sh retires it after the PR merges and `current` covers it.
 #
 # Deploy proof: a fully successful set pushes a tag at the built sha on
-# TAG_REMOTE (default the upstream repo) and records it in
-# $STATE/tags.tsv.  The name encodes the trigger: built-systems-main-* ONLY
-# when the sha is main's tip (that prefix is the workflow's tag filter, so
-# only main-tip builds fire the deploy pipeline on their tag event);
-# everything else is built-systems-<set>-* — proof without a trigger.
-# $STATE/tags.tsv.  The deploy workflow fires only for commits carrying such a
-# tag, and pushing it before the merge means a fast-forward merge lands the tag
-# on main's tip — the merge's own push event deploys.  PUSH_TAG=0 suppresses;
-# scripts/reconcile.sh keeps tags and roots mirrored (and retries a failed push).
+# TAG_REMOTE (default the upstream repo) and records it in $STATE/tags.tsv.
+# The name encodes the trigger: the deploy workflow fires ONLY on pushes of
+# built-systems-main-* tags, and this script mints that prefix ONLY when the
+# built sha is main's tip.  Everything else — PR heads, feature branches —
+# gets built-systems-<set>-*: proof without a trigger.  So after you merge a
+# PR whose head I built, pushing built-systems-main-<ts> at main's tip is what
+# deploys it (FF merge = the same sha I built; rebase = new sha, identical
+# tree = identical store paths).  PUSH_TAG=0 suppresses; scripts/reconcile.sh
+# keeps tags and roots mirrored (and retries a failed push).
 #
 # Stamp: a --rev run that equals $STATE/stamps/<set> is a no-op, so a periodic
 # tick costs one `git fetch`.  FORCE=1 builds anyway.
@@ -159,11 +159,11 @@ if [ "$fail" -eq 0 ]; then
     if [ "${PUSH_TAG:-1}" = "1" ] && [ -n "$sha" ]; then
       TAG_REMOTE="${TAG_REMOTE:-ssh://git@git.pleunetowne.com:2223/mitchpleune/nixflakes.git}"
       # Tag naming encodes the trigger: built-systems-main-* fires the deploy
-      # pipeline (the workflow filters on exactly that prefix), and is minted
+      # pipeline (the workflow triggers on exactly that prefix) and is minted
       # ONLY when the built sha is main's tip.  Tags on PR heads keep the
-      # built-systems-<set>-* name and trigger nothing — the proof still lives
-      # in tags.tsv and the gate's ls-remote; a FF merge carries the tag onto
-      # main's tip and the branch push event deploys.
+      # built-systems-<set>-* name and trigger nothing — the proof lives in
+      # tags.tsv; pushing built-systems-main-<ts> at main's tip after a merge
+      # is what deploys.
       tip="$(git ls-remote "$TAG_REMOTE" refs/heads/main 2>/dev/null | cut -f1)"
       if [ "$sha" = "$tip" ]; then
         tag="built-systems-main-$(date -u +%Y%m%dT%H%M%SZ)"
