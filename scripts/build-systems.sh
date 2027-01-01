@@ -10,7 +10,7 @@
 #           without fighting over the same root names.  The fleet convention is:
 #             current — what deploys run against today (origin/main tip)
 #             update  — the nightly update revision, i.e. the open flake-update
-#                       PR head, which becomes main's tree when it squash-merges
+#                       PR head, which becomes main's tree when the PR merges
 #   --rev   git revision to build: it is fetched and checked out into $WORK, then
 #           built with THIS copy of the tooling.  Tooling is a build driver, not
 #           part of the closure, so a revision does not need its own script to be
@@ -18,9 +18,19 @@
 #           Omit it to build the tree you are standing in.
 #   host    restrict to these platforms (default: the fleet list below)
 #
-# Example — the two sets the agent maintains nightly:
+# Example — the sets the agent maintains:
 #   bash scripts/build-systems.sh current --rev "$(git rev-parse origin/main)"
 #   bash scripts/build-systems.sh update  --rev "$flake_update_pr_head_sha"
+#   bash scripts/build-systems.sh pr42    --rev refs/pull/42/head
+#     # a chat-driven "build this PR": set pr42 keeps its own roots and tag until
+#     # scripts/reconcile.sh retires it after the PR merges and `current` covers it.
+#
+# Deploy proof: a fully successful set pushes tag built-systems-<set>-<UTC ts> at
+# the built sha on TAG_REMOTE (default the upstream repo) and records it in
+# $STATE/tags.tsv.  The deploy workflow fires only for commits carrying such a
+# tag, and pushing it before the merge means a fast-forward merge lands the tag
+# on main's tip — the merge's own push event deploys.  PUSH_TAG=0 suppresses;
+# scripts/reconcile.sh keeps tags and roots mirrored (and retries a failed push).
 #
 # Stamp: a --rev run that equals $STATE/stamps/<set> is a no-op, so a periodic
 # tick costs one `git fetch`.  FORCE=1 builds anyway.
@@ -51,7 +61,7 @@ while [ $# -gt 0 ]; do
 done
 SCRIPT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-export GC_ROOTS_DIR="${GC_ROOTS_DIR:-/nix/var/nix/gcroots/nixflakes-cache}"
+export GC_ROOTS_DIR="${GC_ROOTS_DIR:-${HOME:?HOME must be set}/.local/state/nix/gcroots/nixflakes}"
 HEAVY_CORES="${HEAVY_CORES:-4}"
 LIGHT_CORES="${LIGHT_CORES:-12}"
 REPO="${REPO:-https://git.pleunetowne.com/mitchpleune/nixflakes.git}"
@@ -91,6 +101,8 @@ if [ -n "$REV" ]; then
 fi
 
 cd "${TREE:-$SCRIPT_ROOT}"
+# A tag needs the commit this tree came from; a --rev run already resolved sha.
+[ -n "${sha:-}" ] || sha="$(git rev-parse HEAD 2>/dev/null || echo '')"
 
 FLEET=(git immich nextcloud notes llm jump nas git-runner1)
 if [[ ${#HOSTS[@]} -eq 0 ]]; then
@@ -135,6 +147,28 @@ if [ "$fail" -eq 0 ]; then
   fi
   if [ "$fail" -eq 0 ]; then
     echo "build-systems: set '$SET' — ${#HOSTS[@]} platforms built, rooted, and published"
+    # Deploy proof (see header): only this machine knows the set built, rooted,
+    # and got cache-served, so only this machine may mint the built-systems tag.
+    # One tag per set — older tags this set pushed are superseded, and a push
+    # failure is loud but non-fatal: the roots still protect the cache, and
+    # scripts/reconcile.sh retries the tag every night.
+    if [ "${PUSH_TAG:-1}" = "1" ] && [ -n "$sha" ]; then
+      TAG_REMOTE="${TAG_REMOTE:-ssh://git@git.pleunetowne.com:2223/mitchpleune/nixflakes.git}"
+      tag="built-systems-$SET-$(date -u +%Y%m%dT%H%M%SZ)"
+      for t in $(awk -v s="$SET" -F'\t' '$1==s {print $3}' "$STATE/tags.tsv" 2>/dev/null); do
+        git push "$TAG_REMOTE" ":refs/tags/$t" >/dev/null 2>&1 \
+          && echo "build-systems/$SET: superseded tag $t deleted" \
+          || echo "build-systems/$SET: could not delete superseded tag $t (reconcile retries)"
+      done
+      if git push "$TAG_REMOTE" "$sha:refs/tags/$tag" 2>&1; then
+        awk -v s="$SET" -F'\t' '$1!=s' "$STATE/tags.tsv" 2>/dev/null > "$STATE/tags.tsv.new" || true
+        printf '%s\t%s\t%s\n' "$SET" "$sha" "$tag" >> "$STATE/tags.tsv.new"
+        mv "$STATE/tags.tsv.new" "$STATE/tags.tsv"
+        echo "build-systems/$SET: tagged $tag -> $sha"
+      else
+        echo "build-systems: TAG-PUSH-FAILED for $sha — roots protect it but the deploy pipeline cannot see it; reconcile retries"
+      fi
+    fi
   else
     echo "build-systems: set '$SET' — root commit or visibility failed on at least one host — staged roots kept"
   fi
