@@ -92,8 +92,20 @@ fi
 
 cd "${TREE:-$SCRIPT_ROOT}"
 
+FLEET=(git immich nextcloud notes llm jump nas git-runner1)
 if [[ ${#HOSTS[@]} -eq 0 ]]; then
-  HOSTS=(git immich nextcloud notes llm jump nas git-runner1)
+  HOSTS=("${FLEET[@]}")
+fi
+
+# Pruning is only justified when the live sets really cover the fleet: a partial
+# run that pruned would drop the protection of hosts it never built, and this
+# store IS the cache those hosts deploy from.
+full_set=1
+[[ ${#HOSTS[@]} -eq ${#FLEET[@]} ]] || full_set=0
+if [ "$full_set" -eq 1 ]; then
+  for h in "${HOSTS[@]}"; do
+    case " ${FLEET[*]} " in *" $h "*) ;; *) full_set=0 ;; esac
+  done
 fi
 
 fail=0
@@ -121,10 +133,15 @@ if [ "$fail" -eq 0 ]; then
   fi
 
 # The set is protected now, so roots that no live set references are dead weight
-# (a root is a promise, not a log).  Pruning is advisory: a sweep that built and
-# rooted is a success even when the prune cannot decide, and stale heavy-* roots
-# are reported rather than dropped — see tools/gc-roots.sh.
-bash "$SCRIPT_ROOT/tools/gc-roots.sh" prune || echo "build-systems: prune reported a problem (non-fatal)"
+# (a root is a promise, not a log).  Only a full-fleet sweep may prune, and even
+# then pruning is advisory: a sweep that built and rooted is a success even when
+# the prune cannot decide, and stale heavy-* roots are reported rather than
+# dropped — see tools/gc-roots.sh.
+if [ "$full_set" -eq 1 ]; then
+  bash "$SCRIPT_ROOT/tools/gc-roots.sh" prune || echo "build-systems: prune reported a problem (non-fatal)"
+else
+  echo "build-systems: partial host list — skipping prune (hosts outside this run keep their roots)"
+fi
 else
   echo "build-systems: set '$SET' had failures — staged roots kept, old closures still protected"
 fi
