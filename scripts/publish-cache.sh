@@ -28,7 +28,7 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
-export GC_ROOTS_DIR="${GC_ROOTS_DIR:-/home/builder/cache-roots}"
+export GC_ROOTS_DIR="${GC_ROOTS_DIR:-/nix/var/nix/gcroots/nixflakes-cache}"
 HEAVY_CORES="${HEAVY_CORES:-4}"
 LIGHT_CORES="${LIGHT_CORES:-12}"
 

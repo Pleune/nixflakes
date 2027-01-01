@@ -406,9 +406,11 @@ in
 
     # This box is the fleet substitute cache: services.nix-serve serves every
     # valid path in the store, so the store *is* the cache.  GC stays enabled
-    # (home-manager core/nix sets nix.gc.automatic) — protection comes from
+    # (nix-gc.timer runs the collector) — protection comes from
     # GC roots instead: tools/gc-roots.sh stages --add-root links under
-    # $GC_ROOTS_DIR (registered in gcroots/auto), tools/chunk-build.py roots
+    # $GC_ROOTS_DIR, which must live inside /nix/var/nix/gcroots because that
+    # tree is the only thing the collector scans (roots elsewhere protect
+    # nothing), tools/chunk-build.py roots
     # each heavy closure output as it builds, and scripts/publish-cache.sh
     # commits the nightly sweep's roots only after every host built.  The
     # 2026-12-31 wipe of 30K unrooted paths (the age cutoff did not help:
@@ -598,36 +600,43 @@ in
 
     # The cache must serve the newest `main`, because CI deploy jobs never
     # build: a revision that was never built here deploys red.  scripts/publish-
-    # main.sh fetches origin/main into /var/lib/nix-drv-publish/nixflakes
-    # (builder-owned scratch checkout), runs scripts/publish-cache.sh when the
-    # tip is new, and stamps the commit so unchanged tips cost one `git fetch`.
-    # It builds every host toplevel with GC roots, so nix-serve above publishes
-    # complete closures that hosts pull and activate themselves.
+    # nightly.sh resolves the NIGHTLY UPDATE revision — the head of the open
+    # flake-update PR, falling back to origin/flake-update — fetches it into
+    # /var/lib/nix-drv-publish/nixflakes (builder-owned scratch checkout), runs
+    # scripts/publish-cache.sh when that head is new, and stamps the sha so
+    # unchanged ticks cost one `git fetch`.  Sweeping the PR head rather than
+    # main matters: a squash merge keeps the head tree, so the merge's deploy
+    # jobs substitute from paths that are already served.  It builds every host
+    # toplevel with GC roots, so nix-serve above publishes complete closures
+    # that hosts pull and activate themselves.
     #
     # Timer-driven, but safe to leave running: the stamp makes reboot-ticks and
     # no-change ticks free (the old 6 h timer was removed precisely because it
     # rebuilt every tick and every boot), and the unit runs as `builder`, so a
     # long build is stopped with `pkill -f publish-cache.sh` rather than waiting
-    # for root.  Use scripts/publish-nightly.sh for a manual or agent-driven
-    # sweep of an arbitrary ref.
+    # for root.  On the build VM's live generation the same sweep runs from the
+    # Hermes cron job instead, because this unit only appears once it deploys.
     systemd.services.nixflakes-cache-sync = {
-      description = "Build the newest main into the substitute cache";
+      description = "Build the nightly update PR head into the substitute cache";
       serviceConfig = {
         Type = "oneshot";
         User = userName;
         # `WorkingDirectory` must exist for a User= service, and on a fresh
         # buildvm /var/lib/nix-drv-publish does not: point the unit at the user's
         # home (always present) and let `+`-prefixed pre-start create the scratch
-        # dir as root, owned by the service user, before publish-main.sh clones
-        # into it.
-        ExecStartPre = "+${pkgs.bash}/bin/bash -c 'mkdir -p /var/lib/nix-drv-publish && chown ${userName} /var/lib/nix-drv-publish'";
+        # dir as root, owned by the service user, before publish-nightly.sh
+        # clones into it.
+        # Both directories are created as root (`+`) and handed to the service
+        # user: the scratch checkout, and the GC-roots directory, which has to be
+        # inside /nix/var/nix/gcroots for the collector to see it at all.
+        ExecStartPre = "+${pkgs.bash}/bin/bash -c 'mkdir -p /var/lib/nix-drv-publish /nix/var/nix/gcroots/nixflakes-cache && chown ${userName} /var/lib/nix-drv-publish && chown ${userName} /nix/var/nix/gcroots/nixflakes-cache'";
         WorkingDirectory = "/home/${userName}";
-        ExecStart = "${pkgs.bash}/bin/bash /var/lib/nix-drv-publish/nixflakes/scripts/publish-main.sh";
+        ExecStart = "${pkgs.bash}/bin/bash /var/lib/nix-drv-publish/nixflakes/scripts/publish-nightly.sh";
         TimeoutStartSec = "infinity";
       };
     };
     systemd.timers.nixflakes-cache-sync = {
-      description = "Keep the substitute cache at the newest main";
+      description = "Keep the substitute cache at the nightly update PR head";
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnBootSec = "5m";

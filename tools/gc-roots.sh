@@ -17,12 +17,25 @@
 #   gc-roots.sh drop    <name>                # remove a live root
 #   gc-roots.sh list                          # live roots + their targets
 #
-# Roots live in $GC_ROOTS_DIR (default /home/builder/cache-roots) as
+# Roots live in $GC_ROOTS_DIR (default /nix/var/nix/gcroots/nixflakes-cache) as
 # nix-store --add-root symlinks (registrar type), which nix-collect-garbage
 # treats as absolute references.
+#
+# The directory MUST sit under /nix/var/nix/gcroots: that tree is the only place
+# the collector looks, so roots anywhere else — /home/builder/cache-roots was the
+# original default — are plain symlinks that protect nothing, and the sweep's
+# closures vanish at the next nix-gc.timer tick while every root looks healthy.
+# On-target the directory is created and chowned to the service user by the
+# cache-sync unit's root-prefixed ExecStartPre; on the build VM it is created
+# once with the same two commands as root.  Set GC_ROOTS_ALLOW_UNSCANNED=1 to
+# point roots somewhere else on purpose (a dry run, a scratch box).
 set -euo pipefail
 
-ROOTS_DIR="${GC_ROOTS_DIR:-/home/builder/cache-roots}"
+ROOTS_DIR="${GC_ROOTS_DIR:-/nix/var/nix/gcroots/nixflakes-cache}"
+if [ "${GC_ROOTS_ALLOW_UNSCANNED:-0}" != "1" ] && [ "${ROOTS_DIR#/nix/var/nix/gcroots/}" = "$ROOTS_DIR" ]; then
+  echo "gc-roots: refusing $ROOTS_DIR — nix only collects paths reachable from /nix/var/nix/gcroots, so roots outside it protect nothing (set GC_ROOTS_ALLOW_UNSCANNED=1 to override)" >&2
+  exit 1
+fi
 mkdir -p "$ROOTS_DIR"
 
 cmd="${1:-list}"
