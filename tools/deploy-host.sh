@@ -24,13 +24,27 @@ SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file \
 echo "$host toplevel: $SYS"
 
 # A narinfo is the cache's own signed statement that it serves this path, so a
-# 404 here means "buildvm has not built this revision", not a host problem.
+# 404 here means "buildvm has not built this revision yet".  buildvm builds
+# every new main tip on its own timer (nixflakes-cache-sync, which takes a few
+# minutes for an ordinary change and longer after a nixpkgs bump), so a merge
+# that lands mid-build is not a failure — wait for the sweep instead of
+# redeploying red.  CACHE_WAIT/CACHE_POLL tune the ceiling; a revision buildvm
+# will *never* build (a deleted host, a typo'd platform) still fails, just after
+# the ceiling.
 NAME="$(basename "$SYS")"
-if command -v curl >/dev/null 2>&1 && ! curl -sf -o /dev/null "$CACHE/$NAME.narinfo"; then
-  echo "::error::$CACHE does not serve $NAME — this revision was never built on buildvm."
-  echo "  Fix: on buildvm as builder — bash scripts/publish-cache.sh $host"
-  exit 1
-fi
+WAIT="${CACHE_WAIT:-3600}"
+POLL="${CACHE_POLL:-30}"
+elapsed=0
+while ! curl -sf -o /dev/null "$CACHE/$NAME.narinfo"; do
+  if [ "$elapsed" -ge "$WAIT" ]; then
+    echo "::error::$CACHE does not serve $NAME after ${WAIT}s — buildvm has not built this revision."
+    echo "  Fix: on buildvm as builder — bash scripts/publish-cache.sh $host"
+    exit 1
+  fi
+  echo "waiting for buildvm to publish $NAME ($elapsed/${WAIT}s elapsed)"
+  sleep "$POLL"
+  elapsed=$((elapsed + POLL))
+done
 
 ssh "${SSH_OPTS[@]}" "root@$FQDN" "nix copy --from $CACHE '$SYS'"
 

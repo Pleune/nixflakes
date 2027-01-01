@@ -596,17 +596,46 @@ in
       openFirewall = true;
     };
 
-    # Publishing eval-born .drv paths (VM-test fixtures like mini-tree.drv)
-    # and building every host toplevel is AGENT-DRIVEN, not timer-driven:
-    # the nightly Hermes cron launches scripts/publish-nightly.sh in a
-    # background terminal on this VM (log /home/builder/publish-nightly.log,
-    # killable mid-build).  A systemd timer doing the same every 6 h was
-    # removed because `builder` cannot stop an unattended multi-hour build
-    # between ticks, and OnBootSec=15m rebuilt on every reboot.  The sweep
-    # direct-mode-evals the nightly PR head into /var/lib/nix-drv-publish
-    # (builder-owned scratch store + flock) and imports .drvs via
-    # `nix copy --to daemon`; hosts then pull complete closures from
-    # nix-serve above and activate themselves (runners never build).
+    # The cache must serve the newest `main`, because CI deploy jobs never
+    # build: a revision that was never built here deploys red.  scripts/publish-
+    # main.sh fetches origin/main into /var/lib/nix-drv-publish/nixflakes
+    # (builder-owned scratch checkout), runs scripts/publish-cache.sh when the
+    # tip is new, and stamps the commit so unchanged tips cost one `git fetch`.
+    # It builds every host toplevel with GC roots, so nix-serve above publishes
+    # complete closures that hosts pull and activate themselves.
+    #
+    # Timer-driven, but safe to leave running: the stamp makes reboot-ticks and
+    # no-change ticks free (the old 6 h timer was removed precisely because it
+    # rebuilt every tick and every boot), and the unit runs as `builder`, so a
+    # long build is stopped with `pkill -f publish-cache.sh` rather than waiting
+    # for root.  Use scripts/publish-nightly.sh for a manual or agent-driven
+    # sweep of an arbitrary ref.
+    systemd.services.nixflakes-cache-sync = {
+      description = "Build the newest main into the substitute cache";
+      serviceConfig = {
+        Type = "oneshot";
+        User = userName;
+        # `WorkingDirectory` must exist for a User= service, and on a fresh
+        # buildvm /var/lib/nix-drv-publish does not: point the unit at the user's
+        # home (always present) and let `+`-prefixed pre-start create the scratch
+        # dir as root, owned by the service user, before publish-main.sh clones
+        # into it.
+        ExecStartPre = "+${pkgs.bash}/bin/bash -c 'mkdir -p /var/lib/nix-drv-publish && chown ${userName} /var/lib/nix-drv-publish'";
+        WorkingDirectory = "/home/${userName}";
+        ExecStart = "${pkgs.bash}/bin/bash /var/lib/nix-drv-publish/nixflakes/scripts/publish-main.sh";
+        TimeoutStartSec = "infinity";
+      };
+    };
+    systemd.timers.nixflakes-cache-sync = {
+      description = "Keep the substitute cache at the newest main";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "5m";
+        OnUnitActiveSec = "5m";
+        AccuracySec = "1m";
+        Persistent = true;
+      };
+    };
 
     system.stateVersion = "25.05";
   };
