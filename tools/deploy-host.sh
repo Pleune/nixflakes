@@ -60,7 +60,20 @@ ssh "${SSH_OPTS[@]}" "root@$FQDN" "nix copy --from $CACHE '$SYS'"
 # existed; the switch itself installs deployctl + probes, so every deploy after
 # it takes the guarded path and this branch retires once the fleet has rolled
 # forward.
-if ssh "${SSH_OPTS[@]}" "root@$FQDN" 'command -v deployctl >/dev/null 2>&1'; then
+# Activation modes.  Default is the guarded live switch (below).  DEPLOY_MODE=boot
+# is for hosts that are only ever boot-installed (nas): arm the bootloader entry
+# and let the next reboot carry it — no deployctl guard, because an unattended
+# boot cannot poll a probe and roll back over ssh mid-boot.  DEPLOY_REBOOT=1
+# schedules that reboot instead of forcing one: git-runner1 runs these very jobs,
+# so an immediate reboot would kill the workflow before its tag push lands; +1h
+# lets the job finish first.
+if [ "${DEPLOY_MODE:-switch}" = "boot" ]; then
+  ssh "${SSH_OPTS[@]}" "root@$FQDN" "'$SYS/bin/switch-to-configuration' boot"
+  if [ "${DEPLOY_REBOOT:-0}" = "1" ]; then
+    ssh "${SSH_OPTS[@]}" "$FQDN" 'systemctl reboot --when="+1 hour"'
+    echo "$host: bootloader armed for $SYS; reboot scheduled +1h (job keeps running)"
+  fi
+elif ssh "${SSH_OPTS[@]}" "root@$FQDN" 'command -v deployctl >/dev/null 2>&1'; then
   ssh "${SSH_OPTS[@]}" "root@$FQDN" "deployctl --toplevel '$SYS' --sha '$sha'"
 else
   echo "$host runs a pre-deployctl generation: unguarded first activation (installs the guard)"
