@@ -24,35 +24,32 @@
 #                                             # to drop stale heavy-* too)
 #   gc-roots.sh list                          # live roots + their targets
 #
-# Roots live in $GC_ROOTS_DIR (default /nix/var/nix/gcroots/nixflakes-cache) as
+# Roots live in $GC_ROOTS_DIR (default ~/.local/state/nix/gcroots/nixflakes) as
 # nix-store --add-root symlinks.  --add-root does two things: writes the link, and
 # registers it under /nix/var/nix/gcroots/auto pointing at the *link file*.  That
 # registrar is what actually protects the closure, and it is why links written
-# outside the scanned tree (the old /home/builder/cache-roots default) still show
-# up in `nix-store --gc --print-roots` and still hold their paths.
+# outside the scanned tree still show up in `nix-store --gc --print-roots` and
+# still hold their paths (proven on nix 2.36 daemon mode).
 #
-# The scanned tree is still the default, for three reasons the registrar cannot
-# cover: a symlink placed by hand (no --add-root) protects nothing at all; the
-# registrar entry points at a *file*, so deleting or moving the link leaves a
-# dangling entry that `list` still reports as healthy — `commit` re-registers for
-# exactly that reason; and a root living in a user's home disappears whenever that
-# home is rebuilt, taking the cache's promise with it.  On buildvm the directory
-# is declared by systemd.tmpfiles.rules, so it arrives with the generation that
-# needs it.  GC_ROOTS_ALLOW_UNSCANNED=1 opts out on purpose (dry run, scratch box).
+# --add-root is the only mechanism, and the builder's state dir the only location:
+# the daemon never creates intermediate directories, so an --add-root path under
+# /nix/var/nix/gcroots/ fails Permission denied unless root pre-creates one — and
+# pre-creating means a tmpfiles rule in the platform, a generation-coupled folder
+# the cache does not need.  ~/.local/state is daemon-writable, survives generation
+# switches, and is created here, so no platform config is involved at all.
 #
-# Registration is also *transient*: nix prunes stale entries out of gcroots/auto
-# whenever it scans roots — even `nix-store --gc --print-roots`, which collects
-# nothing, drops them — so an entry whose file vanished is gone within seconds,
-# and an entry can go missing for reasons we cannot observe.  `verify` therefore
-# asks nix which roots it actually sees rather than trusting the files on disk,
-# and re-registers any it does not.
+# What the registrar cannot cover, and why the commands below exist: a symlink
+# placed by hand (no --add-root) protects nothing; the entry points at a *file*,
+# so deleting or moving the link leaves a dangling entry that `list` still reports
+# as healthy — `commit` re-registers for exactly that reason; and registration is
+# *transient*: nix prunes stale entries out of gcroots/auto whenever it scans
+# roots — even `nix-store --gc --print-roots`, which collects nothing, drops them
+# — so an entry can vanish for reasons we cannot observe.  `verify` therefore asks
+# nix which roots it actually sees rather than trusting the files on disk, and
+# re-registers any it does not.
 set -euo pipefail
 
-ROOTS_DIR="${GC_ROOTS_DIR:-/nix/var/nix/gcroots/nixflakes-cache}"
-if [ "${GC_ROOTS_ALLOW_UNSCANNED:-0}" != "1" ] && [ "${ROOTS_DIR#/nix/var/nix/gcroots/}" = "$ROOTS_DIR" ]; then
-  echo "gc-roots: refusing $ROOTS_DIR — outside /nix/var/nix/gcroots a root survives only as its --add-root auto entry, which dangles the moment the link is moved or the directory goes away (set GC_ROOTS_ALLOW_UNSCANNED=1 to override)" >&2
-  exit 1
-fi
+ROOTS_DIR="${GC_ROOTS_DIR:-${HOME:?HOME must be set}/.local/state/nix/gcroots/nixflakes}"
 mkdir -p "$ROOTS_DIR"
 
 cmd="${1:-list}"
@@ -81,9 +78,21 @@ case "$cmd" in
     echo "gc-roots: committed $name -> $(readlink -f "$ROOTS_DIR/$name")"
     ;;
   drop)
-    name="$2"
-    rm -f "$ROOTS_DIR/$name" "$ROOTS_DIR/$name.new"
-    echo "gc-roots: dropped $name"
+    # Name OR prefix: `drop pr62-` retires a whole set (reconcile.sh does this),
+    # and staged links (<name>.new) are swept too — a staged link left behind
+    # would be re-committed by nobody and dangles its auto entry.
+    prefix="$2"
+    dropped=0
+    for link in "$ROOTS_DIR/$prefix"*; do
+      [[ -e "$link" || -L "$link" ]] || continue
+      rm -f "$link"
+      dropped=$((dropped + 1))
+    done
+    if [ "$dropped" -eq 0 ]; then
+      echo "gc-roots: nothing matches '$prefix' in $ROOTS_DIR" >&2
+      exit 1
+    fi
+    echo "gc-roots: dropped $dropped link(s) matching '$prefix'"
     ;;
   prune)
     # A root is a promise — "the cache keeps this closure".  A root no live set
