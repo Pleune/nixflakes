@@ -27,7 +27,10 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # The `nix` label is git-runner1's NixOS runner: nix, git, and curl are on
+    # PATH there.  ubuntu-latest is an act container with none of them — the
+    # proof gate's own git calls (and deploy-host.sh's nix eval) die at once.
+    runs-on: nix
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +45,9 @@ jobs:
             boot: "1"
             reboot: "1"
     env:
+      # Needed by the `git push` of the deploy-<host> tag at the end (the
+      # pre-rewrite workflow carried this and its tag pushes succeeded).
+      GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
       # The runner's own nix gets the cache as a substituter plus the buildvm
       # public key — without it the runner would build the whole system from
       # scratch instead of downloading the cached paths.  NOTE: this env is
