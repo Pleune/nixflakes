@@ -1,0 +1,55 @@
+name: nixflakes-pr-check
+on:
+  pull_request:
+    branches:
+      - main
+
+# Check-only workflow for PRs: build.yaml triggers on main pushes alone, so
+# until now a broken check could only be discovered by merging it. Deploys
+# stay exclusive to main-push runs (this workflow never ships anything).
+env:
+  NIX_CONFIG: |
+    extra-substituters = http://buildvm.home.pleunetowne.com:5000
+    extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
+
+jobs:
+  check:
+    runs-on: nix
+    steps:
+      - uses: actions/checkout@v3
+      - name: Check (daemon mode, plain --no-build)
+        run: |
+          # nix 2.35 realizes store-path contexts at eval time: flake inputs
+          # interpolated into strings get materialized as nested
+          # <hash>-<hash>-source copies during `nix flake check --no-build`.
+          # Every such path is cache-served (the secrets-nested one only by
+          # buildvm), and the runner's job user is trusted (uid:0, PR #51), so
+          # the NIX_CONFIG extra-substituters above actually apply and the
+          # daemon substitutes them itself.  Eval-born .drv files are written
+          # by the daemon during derivation creation — creation, not a build,
+          # which --no-build does not gate.  The flake must therefore only
+          # embed contexts caches can serve (see live-deploy.nix's
+          # unsafeDiscardStringContext); there is deliberately no
+          # materialization phase here.
+          # The loop below is a guard against poisoned registrations only:
+          # re-substitute the complained-about path from a cache (never delete
+          # — referrers include the running system), then retry.
+          CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if out=$(nix flake check --accept-flake-config --no-build --no-update-lock-file 2>&1); then
+              printf '%s\n' "$out"; exit 0
+            fi
+            printf '%s\n' "$out" >&2
+            bad=$(printf '%s\n' "$out" | grep -E "is not valid|is not a valid store path|cannot substitute path" \
+                  | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u) || true
+            fixed=0
+            for p in $bad; do
+              for cache in $CACHES; do
+                if nix copy --from "$cache" "$p" 2>/dev/null; then
+                  echo "re-substituted $p from $cache"; fixed=1; break
+                fi
+              done
+            done
+            [ "$fixed" = 1 ] || { echo "::error::check failed and no listed path could be re-substituted"; exit 1; }
+          done
+          echo "::error::check still failing after 8 repair rounds"; exit 1

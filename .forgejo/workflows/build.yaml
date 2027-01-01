@@ -1,0 +1,233 @@
+name: nixflakes
+on:
+  push:
+    branches:
+      - main
+
+# Builds happen on buildvm (the nightly run and manual pushes execute there);
+# CI only checks and deploys. Deploy jobs substitute the closure from the build
+# VM cache on the runner and prefetch it on each target, so nothing is rebuilt
+# here. These NIX_CONFIG overrides beat the host nix.conf only because the
+# daemon trusts the job containers (platforms/git-runner1.nix: trusted-users
+# += uid:0). The runner no longer serves a cache itself — nix.pleunetowne.com
+# should forward to buildvm, never back to this host.
+env:
+  NIX_CONFIG: |
+    extra-substituters = http://buildvm.home.pleunetowne.com:5000
+    extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
+
+jobs:
+  check:
+    runs-on: nix
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Check (daemon mode, plain --no-build)
+        run: |
+          # nix 2.35 realizes store-path contexts at eval time: flake inputs
+          # interpolated into strings get materialized as nested
+          # <hash>-<hash>-source copies during `nix flake check --no-build`.
+          # Every such path is cache-served (the secrets-nested one only by
+          # buildvm), and the runner's job user is trusted (uid:0, PR #51), so
+          # the NIX_CONFIG extra-substituters above actually apply and the
+          # daemon substitutes them itself.  Eval-born .drv files are written
+          # by the daemon during derivation creation — creation, not a build,
+          # which --no-build does not gate.  The flake must therefore only
+          # embed contexts caches can serve (see live-deploy.nix's
+          # unsafeDiscardStringContext); there is deliberately no
+          # materialization phase here.
+          # The loop below is a guard against poisoned registrations only:
+          # re-substitute the complained-about path from a cache (never delete
+          # — referrers include the running system), then retry.
+          CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if out=$(nix flake check --accept-flake-config --no-build --no-update-lock-file 2>&1); then
+              printf '%s\n' "$out"; exit 0
+            fi
+            printf '%s\n' "$out" >&2
+            bad=$(printf '%s\n' "$out" | grep -E "is not valid|is not a valid store path|cannot substitute path" \
+                  | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u) || true
+            fixed=0
+            for p in $bad; do
+              for cache in $CACHES; do
+                if nix copy --from "$cache" "$p" 2>/dev/null; then
+                  echo "re-substituted $p from $cache"; fixed=1; break
+                fi
+              done
+            done
+            [ "$fixed" = 1 ] || { echo "::error::check failed and no listed path could be re-substituted"; exit 1; }
+          done
+          echo "::error::check still failing after 8 repair rounds"; exit 1
+
+  deploy-git:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          # Pull the closure on the target itself from the build VM cache;
+          # deploy-rs's nix-copy below then transfers only what is missing.
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.git.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@git.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#git"
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-git
+          git push origin deploy-git --force
+
+  deploy-immich:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.immich.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@immich.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#immich"
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-immich
+          git push origin deploy-immich --force
+
+  deploy-nextcloud:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.nextcloud.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@nextcloud.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#nextcloud"
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-nextcloud
+          git push origin deploy-nextcloud --force
+
+  deploy-llm:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.llm.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@llm.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#llm"
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-llm
+          git push origin deploy-llm --force
+
+  deploy-jump:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.jump.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@jump.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#jump"
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-jump
+          git push origin deploy-jump --force
+
+  deploy-notes:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.notes.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@notes.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#notes"
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-notes
+          git push origin deploy-notes --force
+
+  deploy-nas:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.nas.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@nas.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#nas --boot"
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-nas
+          git push origin deploy-nas --force
+
+  deploy-git-runner1:
+    runs-on: nix
+    needs: check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Deploy
+        run: |
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
+          SYS=$(nix build --no-link --print-out-paths --accept-flake-config --no-update-lock-file .#nixosConfigurations.git-runner1.config.system.build.toplevel)
+          ssh -i deploy.key -o StrictHostKeychecking=no root@git-runner1.home.pleunetowne.com \
+            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
+            || echo "prefetch incomplete; deploy-rs will copy the remainder"
+          nix develop --accept-flake-config --command bash -c "deploy -s --ssh-opts '-o StrictHostKeychecking=no -i deploy.key' --fast-connection true .#git-runner1 --boot"
+          ssh -i deploy.key -o StrictHostKeychecking=no git-runner1.home.pleunetowne.com 'systemctl reboot --when="+1 hour"'
+      - name: Tag deploy
+        run: |
+          git config user.name "$(git log -1 --pretty=format:'%an')"
+          git config user.email "$(git log -1 --pretty=format:'%ae')"
+          git tag -f deploy-git-runner1
+          git push origin deploy-git-runner1 --force
+          git tag "deploy-git-runner1-$(date +'%Y%m%d%H%M%S')"
+          git push origin "deploy-git-runner1-$(date +'%Y%m%d%H%M%S')"
