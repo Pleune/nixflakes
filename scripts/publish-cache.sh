@@ -61,9 +61,16 @@ done
 
 if [ "$fail" -eq 0 ]; then
   for host in "${HOSTS[@]}"; do
-    bash tools/gc-roots.sh commit "${host}-toplevel"
+    # A commit that fails means the new closure is NOT protected by a root, so
+    # the sweep has to report failure — the weekly GC would otherwise collect
+    # the very closures this cache just published.
+    bash tools/gc-roots.sh commit "${host}-toplevel" || fail=1
   done
-  echo "publish-cache: ${#HOSTS[@]} platforms built, rooted, and published"
+  if [ "$fail" -eq 0 ]; then
+    echo "publish-cache: ${#HOSTS[@]} platforms built, rooted, and published"
+  else
+    echo "publish-cache: root commit failed on at least one host — staged roots kept"
+  fi
 else
   echo "publish-cache: sweep had failures — staged roots kept, old closures still protected"
 fi
