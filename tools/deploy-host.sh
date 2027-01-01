@@ -23,29 +23,19 @@ SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file \
   ".#nixosConfigurations.${host}.config.system.build.toplevel.outPath")
 echo "$host toplevel: $SYS"
 
-# A narinfo is the cache's own signed statement that it serves this path, so a
-# 404 here means "buildvm has not built this revision yet".  buildvm builds the
-# nightly update revision ahead of the merge (scripts/build-systems.sh set
-# `update`), and a squash merge keeps that tree, so the revision a deploy needs
-# is normally already in the cache.  When a merge lands mid-sweep it is not a
-# failure — wait for the sweep instead of redeploying red.  CACHE_WAIT/CACHE_POLL
-# tune the ceiling; a revision buildvm
-# will *never* build (a deleted host, a typo'd platform) still fails, just after
-# the ceiling.
-NAME="$(basename "$SYS")"
-WAIT="${CACHE_WAIT:-3600}"
-POLL="${CACHE_POLL:-30}"
-elapsed=0
-while ! curl -sf -o /dev/null "$CACHE/$NAME.narinfo"; do
-  if [ "$elapsed" -ge "$WAIT" ]; then
-    echo "::error::$CACHE does not serve $NAME after ${WAIT}s — buildvm has not built this revision."
-    echo "  Fix: on buildvm as builder — bash scripts/build-systems.sh current $host"
-    exit 1
-  fi
-  echo "waiting for buildvm to publish $NAME ($elapsed/${WAIT}s elapsed)"
-  sleep "$POLL"
-  elapsed=$((elapsed + POLL))
-done
+# The built-systems tag gate already proves buildvm built, rooted, and served
+# this revision, so there is nothing to wait for: probe once and fail fast.  A
+# 404 here means the gate lied (tag without a build — manual dispatch on an
+# untagged sha, or a cache outage) and the job should go red immediately rather
+# than sit for an hour.  Note the URL is the HASH only: nix-serve serves
+# /<hash>.narinfo and rejects `<hash>-<name>.narinfo` with 400.
+HASH="$(basename "$SYS")"; HASH="${HASH%%-*}"
+if ! curl -sf -o /dev/null "$CACHE/$HASH.narinfo"; then
+  echo "::error::$CACHE does not serve $SYS — it was never built+tagged (or the cache is down)."
+  echo "  Fix: on buildvm as builder — bash scripts/build-systems.sh current $host"
+  exit 1
+fi
+echo "$host: cache serves $HASH — deploying"
 
 ssh "${SSH_OPTS[@]}" "root@$FQDN" "nix copy --from $CACHE '$SYS'"
 
