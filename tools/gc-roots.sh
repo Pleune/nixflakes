@@ -97,12 +97,21 @@ case "$cmd" in
     # never dropped, unless PRUNE_HEAVY=1 says so explicitly.
     prefixes=("${@:2}")
     [ "${#prefixes[@]}" -gt 0 ] || prefixes=(current- update-)
+    # The prefix list is the *scope*, not just the source of live closures: a
+    # root outside the scope is another set's promise, and dropping it here
+    # undoes work this run never built — an ad-hoc set swept while `current-`
+    # still held the previous revision used to delete its own fresh roots.
+    # heavy-* is always in scope but report-only (see above), and it is kept
+    # out of the live set on purpose: if a heavy root counted as live, the
+    # stale report could never fire.
+    live_prefixes=("${prefixes[@]}")
+    scope=("heavy-" "${prefixes[@]}")
     live="$(mktemp)"
     trap 'rm -f "$live"' EXIT
     for link in "$ROOTS_DIR"/*; do
       [[ -L "$link" ]] || continue
       name="$(basename "$link")"
-      for pre in "${prefixes[@]}"; do
+      for pre in "${live_prefixes[@]}"; do
         [[ "$name" == "$pre"* ]] || continue
         target="$(readlink -f "$link")"
         [[ -e "$target" ]] || continue
@@ -117,10 +126,17 @@ case "$cmd" in
     fi
     dropped=0
     stale_heavy=0
+    in_scope=0
     for link in "$ROOTS_DIR"/*; do
       [[ -L "$link" ]] || continue
       name="$(basename "$link")"
       [[ "$name" == *.new ]] && continue
+      scope=0
+      for pre in "${scope[@]}"; do
+        if [[ "$name" == "$pre"* ]]; then scope=1; fi
+      done
+      [[ "$scope" == 1 ]] || continue
+      in_scope=$((in_scope + 1))
       target="$(readlink -f "$link")"
       if [[ ! -e "$target" ]]; then
         reason="target missing"
@@ -142,7 +158,7 @@ case "$cmd" in
       fi
       dropped=$((dropped + 1))
     done
-    echo "gc-roots: pruned $dropped root(s) of $(grep -c . "$live" 2>/dev/null || echo 0) live paths; $stale_heavy heavy root(s) reported only"
+    echo "gc-roots: pruned $dropped of $in_scope root(s) in scope (${prefixes[*]} + heavy-); $stale_heavy heavy root(s) reported only"
     ;;
   verify)
     # Protection is nix's view of the roots, not our file listing.  Ask nix

@@ -145,7 +145,9 @@ if [ "$fail" -eq 0 ]; then
 # the prune cannot decide, and stale heavy-* roots are reported rather than
 # dropped — see tools/gc-roots.sh.
 if [ "$full_set" -eq 1 ]; then
-  bash "$SCRIPT_ROOT/tools/gc-roots.sh" prune || echo "build-systems: prune reported a problem (non-fatal)"
+  # Prune in this set's scope only: roots belonging to another set (an open PR,
+  # a pinned revision) are that set's promise, not this run's garbage.
+  bash "$SCRIPT_ROOT/tools/gc-roots.sh" prune "${SET}-" || echo "build-systems: prune reported a problem (non-fatal)"
 else
   echo "build-systems: partial host list — skipping prune (hosts outside this run keep their roots)"
 fi
