@@ -408,9 +408,9 @@ in
     # valid path in the store, so the store *is* the cache.  GC stays enabled
     # (nix-gc.timer runs the collector) — protection comes from
     # GC roots instead: tools/gc-roots.sh stages --add-root links under
-    # $GC_ROOTS_DIR, which must live inside /nix/var/nix/gcroots because that
-    # tree is the only thing the collector scans (roots elsewhere protect
-    # nothing), tools/chunk-build.py roots
+    # $GC_ROOTS_DIR (declared by systemd.tmpfiles.rules below, inside the tree nix
+    # scans, so the protection belongs to the generation and not to a hand-made
+    # directory in someone's home), tools/chunk-build.py roots
     # each heavy closure output as it builds, and scripts/build-systems.sh
     # commits a root set's links only after every host in that set built.  The
     # 2026-12-31 wipe of 30K unrooted paths (the age cutoff did not help:
@@ -448,6 +448,14 @@ in
     # Turnstile) accept the agent-driven browser — stock Chromium fails their attestation.
     # Runs as any user since /opt is world-readable.
     systemd.tmpfiles.rules = [
+      # The cache's GC roots, inside the tree nix actually scans.  Declared here rather
+      # than created by hand: /nix/var/nix/gcroots is root-owned, and a directory the
+      # cache depends on must arrive with the generation that uses it — otherwise every
+      # sweep either needs a sudo nobody is in front of, or roots in a location nix
+      # never looks at.  Owner builder so the agent-run sweep writes links without
+      # privileges; group `users` because tmpfiles exits 65 on a group it cannot
+      # resolve, and `-` age so nothing ever prunes a protection.
+      "d /nix/var/nix/gcroots/nixflakes-cache 0755 ${userName} users -"
       # pi's declared provider catalog (environment.etc above) grafted into the builder
       # user's pi state dir, which mitchpi's jail bind-mounts; L+ replaces any hand-written
       # file so the declaration wins on every boot.  The group is `users` — NixOS puts
@@ -616,13 +624,12 @@ in
     # It builds every host toplevel with GC roots, so nix-serve above publishes
     # complete closures that hosts pull and activate themselves.
     #
-    # Two host facts the agent owns, because no unit provisions them any more:
-    # the scratch checkout /var/lib/nix-drv-publish, and the GC-roots directory
-    # /nix/var/nix/gcroots/nixflakes-cache (builder-owned, and it must be inside
-    # /nix/var/nix/gcroots or nix-gc never sees it) — created once by
-    #   sudo mkdir -p /nix/var/nix/gcroots/nixflakes-cache && sudo chown builder $_
-    # tools/gc-roots.sh refuses any directory outside the scanned tree, so a
-    # missing dir fails the sweep loudly instead of rooting nothing.
+    # One host fact the agent owns because no unit provisions it: the scratch
+    # checkout /var/lib/nix-drv-publish.  The GC-roots directory is NOT a manual
+    # step — systemd.tmpfiles.rules declares it, builder-owned, on every switch.
+    # tools/gc-roots.sh refuses any directory outside the scanned tree, so until
+    # this generation is running the sweep roots in a fallback location and says so
+    # loudly instead of quietly rooting nothing.
     system.stateVersion = "25.05";
   };
 }

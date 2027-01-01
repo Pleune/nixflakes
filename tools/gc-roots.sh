@@ -15,25 +15,32 @@
 #                                             # previous closure's protection only
 #                                             # after the new one is fully built
 #   gc-roots.sh drop    <name>                # remove a live root
+#   gc-roots.sh prune   [prefix ...]          # drop roots no live set references
+#                                             # (default prefixes: current- update-;
+#                                             # PRUNE_DRY_RUN=1 to report, PRUNE_HEAVY=1
+#                                             # to drop stale heavy-* too)
 #   gc-roots.sh list                          # live roots + their targets
 #
 # Roots live in $GC_ROOTS_DIR (default /nix/var/nix/gcroots/nixflakes-cache) as
-# nix-store --add-root symlinks (registrar type), which nix-collect-garbage
-# treats as absolute references.
+# nix-store --add-root symlinks.  --add-root does two things: writes the link, and
+# registers it under /nix/var/nix/gcroots/auto pointing at the *link file*.  That
+# registrar is what actually protects the closure, and it is why links written
+# outside the scanned tree (the old /home/builder/cache-roots default) still show
+# up in `nix-store --gc --print-roots` and still hold their paths.
 #
-# The directory MUST sit under /nix/var/nix/gcroots: that tree is the only place
-# the collector looks, so roots anywhere else — /home/builder/cache-roots was the
-# original default — are plain symlinks that protect nothing, and the sweep's
-# closures vanish at the next nix-gc.timer tick while every root looks healthy.
-# On-target the directory is created and chowned to the service user by the
-# cache-sync unit's root-prefixed ExecStartPre; on the build VM it is created
-# once with the same two commands as root.  Set GC_ROOTS_ALLOW_UNSCANNED=1 to
-# point roots somewhere else on purpose (a dry run, a scratch box).
+# The scanned tree is still the default, for three reasons the registrar cannot
+# cover: a symlink placed by hand (no --add-root) protects nothing at all; the
+# registrar entry points at a *file*, so deleting or moving the link leaves a
+# dangling entry that `list` still reports as healthy — `commit` re-registers for
+# exactly that reason; and a root living in a user's home disappears whenever that
+# home is rebuilt, taking the cache's promise with it.  On buildvm the directory
+# is declared by systemd.tmpfiles.rules, so it arrives with the generation that
+# needs it.  GC_ROOTS_ALLOW_UNSCANNED=1 opts out on purpose (dry run, scratch box).
 set -euo pipefail
 
 ROOTS_DIR="${GC_ROOTS_DIR:-/nix/var/nix/gcroots/nixflakes-cache}"
 if [ "${GC_ROOTS_ALLOW_UNSCANNED:-0}" != "1" ] && [ "${ROOTS_DIR#/nix/var/nix/gcroots/}" = "$ROOTS_DIR" ]; then
-  echo "gc-roots: refusing $ROOTS_DIR — nix only collects paths reachable from /nix/var/nix/gcroots, so roots outside it protect nothing (set GC_ROOTS_ALLOW_UNSCANNED=1 to override)" >&2
+  echo "gc-roots: refusing $ROOTS_DIR — outside /nix/var/nix/gcroots a root survives only as its --add-root auto entry, which dangles the moment the link is moved or the directory goes away (set GC_ROOTS_ALLOW_UNSCANNED=1 to override)" >&2
   exit 1
 fi
 mkdir -p "$ROOTS_DIR"
@@ -67,6 +74,65 @@ case "$cmd" in
     name="$2"
     rm -f "$ROOTS_DIR/$name" "$ROOTS_DIR/$name.new"
     echo "gc-roots: dropped $name"
+    ;;
+  prune)
+    # A root is a promise — "the cache keeps this closure".  A root no live set
+    # references promises nothing and only pins dead weight; a root whose target
+    # has vanished is worse than no root, because the --add-root auto entry it
+    # registered is now dangling and `list` still shows it as healthy.
+    #
+    # Default scope is conservative on purpose: heavy-* roots are expensive to
+    # rebuild (torch, rustc) and are not necessarily referenced by a toplevel's
+    # closure — a disk image is its own derivation — so they are only reported,
+    # never dropped, unless PRUNE_HEAVY=1 says so explicitly.
+    prefixes=("${@:2}")
+    [ "${#prefixes[@]}" -gt 0 ] || prefixes=(current- update-)
+    live="$(mktemp)"
+    trap 'rm -f "$live"' EXIT
+    for link in "$ROOTS_DIR"/*; do
+      [[ -L "$link" ]] || continue
+      name="$(basename "$link")"
+      for pre in "${prefixes[@]}"; do
+        [[ "$name" == "$pre"* ]] || continue
+        target="$(readlink -f "$link")"
+        [[ -e "$target" ]] || continue
+        nix-store --query --requisites "$target" >>"$live" 2>/dev/null || true
+        [[ -e "$target/derivation" ]] &&
+          nix-store --query --requisites "$target/derivation" >>"$live" 2>/dev/null || true
+      done
+    done
+    if [[ ! -s "$live" ]]; then
+      echo "gc-roots: prune — no live '${prefixes[*]}' roots, refusing to drop everything" >&2
+      exit 1
+    fi
+    dropped=0
+    stale_heavy=0
+    for link in "$ROOTS_DIR"/*; do
+      [[ -L "$link" ]] || continue
+      name="$(basename "$link")"
+      [[ "$name" == *.new ]] && continue
+      target="$(readlink -f "$link")"
+      if [[ ! -e "$target" ]]; then
+        reason="target missing"
+      elif ! grep -Fxq "$target" "$live"; then
+        reason="outside every live set's closure"
+      else
+        continue
+      fi
+      if [[ "$name" == heavy-* && "${PRUNE_HEAVY:-0}" != "1" ]]; then
+        stale_heavy=$((stale_heavy + 1))
+        echo "gc-roots: stale heavy root kept (rebuild is expensive) — $name -> $target"
+        continue
+      fi
+      if [[ "${PRUNE_DRY_RUN:-0}" == "1" ]]; then
+        echo "gc-roots: prune would drop $name ($reason)"
+      else
+        rm -f "$link"
+        echo "gc-roots: pruned $name ($reason)"
+      fi
+      dropped=$((dropped + 1))
+    done
+    echo "gc-roots: pruned $dropped root(s) of $(grep -c . "$live" 2>/dev/null || echo 0) live paths; $stale_heavy heavy root(s) reported only"
     ;;
   list)
     for link in "$ROOTS_DIR"/*; do
