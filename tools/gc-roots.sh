@@ -14,6 +14,9 @@
 #                                             # over the live root, dropping the
 #                                             # previous closure's protection only
 #                                             # after the new one is fully built
+#   gc-roots.sh verify                        # ask nix which roots it actually
+#                                             # sees; re-register the ones it does
+#                                             # not, fail if any stay unprotected
 #   gc-roots.sh drop    <name>                # remove a live root
 #   gc-roots.sh prune   [prefix ...]          # drop roots no live set references
 #                                             # (default prefixes: current- update-;
@@ -36,6 +39,13 @@
 # home is rebuilt, taking the cache's promise with it.  On buildvm the directory
 # is declared by systemd.tmpfiles.rules, so it arrives with the generation that
 # needs it.  GC_ROOTS_ALLOW_UNSCANNED=1 opts out on purpose (dry run, scratch box).
+#
+# Registration is also *transient*: nix prunes stale entries out of gcroots/auto
+# whenever it scans roots — even `nix-store --gc --print-roots`, which collects
+# nothing, drops them — so an entry whose file vanished is gone within seconds,
+# and an entry can go missing for reasons we cannot observe.  `verify` therefore
+# asks nix which roots it actually sees rather than trusting the files on disk,
+# and re-registers any it does not.
 set -euo pipefail
 
 ROOTS_DIR="${GC_ROOTS_DIR:-/nix/var/nix/gcroots/nixflakes-cache}"
@@ -134,6 +144,60 @@ case "$cmd" in
     done
     echo "gc-roots: pruned $dropped root(s) of $(grep -c . "$live" 2>/dev/null || echo 0) live paths; $stale_heavy heavy root(s) reported only"
     ;;
+  verify)
+    # Protection is nix's view of the roots, not our file listing.  Ask nix
+    # which roots it can see and re-register the ones it cannot; a root that
+    # stays invisible is an unprotected closure in a store that gets collected.
+    # Scope mirrors prune (default current- update-): roots outside those sets
+    # are reported, not repaired, because prune deliberately leaves stale
+    # heavy-* links in place — and an unregistered link is a promise nix will
+    # break at the next collection, so saying so out loud is the point.
+    prefixes=("${@:2}")
+    [ "${#prefixes[@]}" -gt 0 ] || prefixes=(current- update-)
+    seen="$(mktemp)"
+    trap 'rm -f "$seen"' EXIT
+    nix-store --gc --print-roots >"$seen" 2>/dev/null || {
+      echo "gc-roots: verify — nix-store --gc --print-roots failed; cannot prove anything" >&2
+      exit 1
+    }
+    missing=0
+    unmanaged=0
+    for link in "$ROOTS_DIR"/*; do
+      [[ -L "$link" ]] || continue
+      name="$(basename "$link")"
+      [[ "$name" == *.new ]] && continue
+      target="$(readlink -f "$link")"
+      scoped=0
+      for pre in "${prefixes[@]}"; do
+        [[ "$name" == "$pre"* ]] && scoped=1
+      done
+      if [[ ! -e "$target" ]]; then
+        echo "gc-roots: verify — $name points at nothing ($target)" >&2
+        missing=$((missing + 1))
+        continue
+      fi
+      if grep -Fq "\"$link\"" "$seen"; then
+        continue
+      fi
+      if [[ "$scoped" != 1 ]]; then
+        echo "gc-roots: verify — $name is not registered (outside the checked sets; nix will collect it)"
+        unmanaged=$((unmanaged + 1))
+        continue
+      fi
+      echo "gc-roots: verify — $name is not visible to nix, re-registering"
+      nix-store --realise "$target" --add-root "$link" >/dev/null || true
+      nix-store --gc --print-roots >"$seen" 2>/dev/null || true
+      if ! grep -Fq "\"$link\"" "$seen"; then
+        echo "gc-roots: verify — $name still invisible after re-registering" >&2
+        missing=$((missing + 1))
+      fi
+    done
+    if [ "$missing" -gt 0 ]; then
+      echo "gc-roots: verify — $missing root(s) unprotected" >&2
+      exit 1
+    fi
+    echo "gc-roots: verify — every '${prefixes[*]}' root is visible to the garbage collector ($unmanaged outside the checked sets left alone)"
+    ;;
   list)
     for link in "$ROOTS_DIR"/*; do
       [[ -L "$link" ]] || continue
@@ -141,7 +205,7 @@ case "$cmd" in
     done
     ;;
   *)
-    echo "usage: gc-roots.sh {acquire|commit|drop|list} [name] [path]" >&2
+    echo "usage: gc-roots.sh {acquire|commit|verify|drop|prune|list} [name|prefix] [path]" >&2
     exit 1
     ;;
 esac

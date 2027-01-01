@@ -126,10 +126,17 @@ if [ "$fail" -eq 0 ]; then
   for host in "${HOSTS[@]}"; do
     bash tools/gc-roots.sh commit "${SET}-${host}-toplevel" || fail=1
   done
+  # Committed links are not yet protection: nix collects what it cannot see, and
+  # a gcroots/auto registration can disappear on its own.  Prove visibility with
+  # nix before calling the set published, and let a failed proof fail the run so
+  # the set is not stamped.
+  if [ "$fail" -eq 0 ]; then
+    bash "$SCRIPT_ROOT/tools/gc-roots.sh" verify "${SET}-" || fail=1
+  fi
   if [ "$fail" -eq 0 ]; then
     echo "build-systems: set '$SET' — ${#HOSTS[@]} platforms built, rooted, and published"
   else
-    echo "build-systems: set '$SET' — root commit failed on at least one host — staged roots kept"
+    echo "build-systems: set '$SET' — root commit or visibility failed on at least one host — staged roots kept"
   fi
 
 # The set is protected now, so roots that no live set references are dead weight
