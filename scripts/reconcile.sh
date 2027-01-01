@@ -7,16 +7,16 @@
 #
 # Roots — drop sets no longer worth protecting:
 #   maintip-*            legacy name, superseded by the current-* set
-#   pr<N> merged/closed  ONLY once a live set covers the same store paths: equal
-#                        outPaths mean equal trees, so protection never gaps
-#                        before the merge revision is itself built.  No coverage
-#                        yet -> keep; the next sweep builds main's tip and this
-#                        rule fires then.
+#   pr<N> merged/closed  dropped — main has moved on and the revision is no
+#                        longer a deployable target.  Kept only while the PR
+#                        head IS main's tip and current-* has not rebuilt it
+#                        yet (no protection gap for what the cache serves).
 #   pr<N> head moved     the stale set's revision is dead; the rebuild is the
 #                        next sweep's job, not this script's
 #   update               stale when its recorded sha no longer matches the open
-#                        flake-update PR head (or the branch is gone); same
-#                        cover-before-drop rule once it lands on main
+#                        flake-update PR head (or the branch is gone); kept
+#                        while its sha IS main's tip and current-* has not
+#                        covered it yet
 #   heavy-* inside a live toplevel's closure  the toplevel root pins the same
 #                        paths; the heavy root only pins disk space
 # Sets this script cannot classify (unknown names) are left alone.
@@ -93,6 +93,8 @@ PY
 
 head_of() { git ls-remote "$REPO_READ" "refs/pull/$1/head" 2>/dev/null | cut -f1; }
 
+main_tip="$(git ls-remote "$REPO_READ" refs/heads/main 2>/dev/null | cut -f1)"
+
 # --- root decisions ------------------------------------------------------------
 if [ -n "${SET_PATHS[maintip]:-}" ] && [ -n "${SET_PATHS[current]:-}" ]; then
   drop_set maintip "legacy name superseded by current-*"
@@ -111,10 +113,15 @@ for name_set in "${!SET_HOSTS[@]}"; do
             drop_set "$name_set" "PR #$n head moved ($sha -> $head); next sweep rebuilds it"
           fi ;;
         merged|closed)
-          if covered_by "$name_set" current; then
-            drop_set "$name_set" "PR #$n $st and current-* covers its store paths"
+          # A merged/closed PR's revision is no longer a deploy target — the
+          # deploy pipeline follows main — so the set can go.  The one case to
+          # keep: the PR head IS main's tip (FF merge, current-* not rebuilt
+          # yet), where its roots are the only protection of what the cache
+          # serves until the sweep builds the tip as `current`.
+          if [ -n "$sha" ] && [ "$sha" = "$main_tip" ] && ! covered_by "$name_set" current; then
+            note "keep '$name_set': PR #$n merged and its sha IS main's tip — protects it until current-* rebuilds"
           else
-            note "keep '$name_set': PR #$n $st but no live set covers its paths yet (protection gap until the sweep builds main's tip)"
+            drop_set "$name_set" "PR #$n $st — main moved on (tip=$main_tip), the revision is no longer deployable"
           fi ;;
         *)
           note "keep '$name_set': PR #$n state unknown (API unreachable) — keeping the promise" ;;
@@ -136,10 +143,10 @@ PY
       if [ -n "$target" ] && [ -n "$sha" ] && [ "$sha" != "$target" ]; then
         drop_set update "flake-update head moved ($sha -> $target); next sweep rebuilds it"
       elif [ -z "$target" ]; then
-        if covered_by update current; then
-          drop_set update "no open flake-update PR or branch and current-* covers its paths"
+        if [ -n "$sha" ] && [ "$sha" = "$main_tip" ] && ! covered_by update current; then
+          note "keep 'update': its sha IS main's tip — protects it until current-* rebuilds"
         else
-          note "keep 'update': no open flake-update PR but current-* does not cover its paths yet"
+          drop_set update "no open flake-update PR or branch — the revision is no longer deployable"
         fi
       fi ;;
   esac
@@ -194,19 +201,16 @@ while IFS=$'\t' read -r tsha tref; do
   fi
 done <<< "$remote"
 
-main_tip="$(git ls-remote "$TAG_REMOTE" refs/heads/main 2>/dev/null | cut -f1)"
+main_tip_mirror="$main_tip"
 for kv in $live; do
   if [ "$SKIP_MIRROR" = "1" ]; then break; fi
   s="${kv%%=*}"; sha="${kv#*=}"
   case " $remote_shas " in *" $sha "*) continue ;; esac
-  # Same naming rule as build-systems.sh: only main's tip gets the trigger
-  # prefix built-systems-main-*; PR-head sets mint built-systems-<set>-* tags,
-  # which prove the build without firing any pipeline run.
-  if [ -n "$main_tip" ] && [ "$sha" = "$main_tip" ]; then
-    tag="built-systems-main-$(date -u +%Y%m%dT%H%M%SZ)"
-  else
-    tag="built-systems-$s-$(date -u +%Y%m%dT%H%M%SZ)"
-  fi
+  # One name for every set (same rule as build-systems.sh): tags TRIGGER the
+  # deploy workflow alongside main pushes, gated on proof — a mirrored tag
+  # on a PR-head set fires a run that skips instantly ("not on main"), which
+  # is fine: tags and roots stay mirrored either way.
+  tag="built-systems-$s-$(date -u +%Y%m%dT%H%M%SZ)"
   note "push tag '$tag' -> $sha (live set '$s' has no tag)"
   if [ "$DRY_RUN" != "1" ]; then
     if git push "$TAG_REMOTE" "$sha:refs/tags/$tag" 2>&1; then
