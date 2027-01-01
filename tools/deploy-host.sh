@@ -37,7 +37,26 @@ if ! curl -sf -o /dev/null "$CACHE/$HASH.narinfo"; then
 fi
 echo "$host: cache serves $HASH — deploying"
 
-ssh "${SSH_OPTS[@]}" "root@$FQDN" "nix copy --from $CACHE '$SYS'"
+# The host's RUNNING daemon enforces require-sigs with its OWN trust config,
+# which predates the buildvm key: the declarative key lives in
+# config/nixos/core/nix (extra-trusted-public-keys) and ships INSIDE the
+# generation we are about to switch to — chicken-and-egg.  So the copy carries
+# a bootstrap bridge:
+#   --option extra-trusted-public-keys  additive (does not replace the host's
+#     trusted keys); honored because core/nix makes @wheel trusted and root is
+#     in wheel.  An UNtrusted root would have this restricted setting silently
+#     ignored by nix-daemon — if that ever happens the copy fails exactly as
+#     before, loudly.
+#   --option narinfo-cache-positive-ttl 0 / negative-ttl 0  the host must
+#     re-fetch narinfos NOW: nix-serve-ng signs on serve, but a stale
+#     disk-cached narinfo (fetched before the cache signed, or unsigned by the
+#     NixOS/nix#16175 push-cache bug) makes copies die path-by-path on
+#     otherwise-perfect closures.
+ssh "${SSH_OPTS[@]}" "root@$FQDN" \
+  "nix copy --from $CACHE \
+     --option extra-trusted-public-keys 'buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=' \
+     --option narinfo-cache-positive-ttl 0 --option narinfo-cache-negative-ttl 0 \
+     '$SYS'"
 
 # Guarded switch: deployctl pins the running generation, arms the guard reboot,
 # switches inside a transient unit, polls the published health probe, and rolls
