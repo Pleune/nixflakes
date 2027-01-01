@@ -117,3 +117,29 @@ class TestSegments:
             _ha, closure, _segs, light = cb.plan_segments(queue, queue, read=read)
             assert cb.drv_name(paths["cuda:opencv-4.14.0"]) in [cb.drv_name(x) for x in closure]
             assert sorted(cb.drv_name(x) for x in light) == ["cheap-1", "toplevel"]
+
+    def test_the_toplevel_drv_never_rides_the_light_pass(self):
+        # a system config realized in the full-cores pre-pass would build every
+        # package at once; main() realizes it last, alone, so plan_segments
+        # drops it from the light list when told which drv is the toplevel.
+        with tempfile.TemporaryDirectory() as d:
+            edges = {
+                "cuda:onnxruntime-1.32.0": [],
+                "toplevel": ["cuda:onnxruntime-1.32.0", "cheap-1"],
+                "cheap-1": [],
+            }
+            paths, read = _graph(edges, d)
+            queue = set(paths.values())
+            _ha, _cl, _segs, light = cb.plan_segments(queue, queue, read=read,
+                                                      top=paths["toplevel"])
+            assert [cb.drv_name(x) for x in light] == ["cheap-1"]
+
+    def test_the_light_pass_is_batched_under_the_argument_limit(self):
+        # one nix-store --realise over a whole system's light drvs (thousands of
+        # paths) dies with OSError [Errno 7] Argument list too long.
+        drvs = [f"/nix/store/{HEX}-pkg-{i}.drv" for i in range(1000)]
+        batches = cb.light_batches(drvs, batch=300)
+        assert [len(b) for b in batches] == [300, 300, 300, 100]
+        assert sum((len(b) for b in batches), 0) == 1000
+        assert batches[0] == drvs[:300] and batches[-1] == drvs[900:]
+        assert cb.light_batches([], batch=300) == []

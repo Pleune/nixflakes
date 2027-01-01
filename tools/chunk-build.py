@@ -107,12 +107,17 @@ def walk(drv_path, seen, queue, all_drvs, read=parse, valid=is_valid):
     for inp in ins:
         walk(inp, seen, queue, all_drvs, read=read, valid=valid)
 
-def plan_segments(queue, all_drvs, read=parse, cores_fn=None, heavy_cores="4"):
+LIGHT_BATCH = 300          # drvs per `nix-store --realise` — keeps argv sane
+
+def plan_segments(queue, all_drvs, read=parse, cores_fn=None, heavy_cores="4", top=None):
     """the pure planning step: heavy closure -> per-package segments + light list.
 
     Returns (heavy_all, closure, segments, light).  `read`/`cores_fn` injectable
     so tests drive synthetic graphs (decoupled, not mocked); production main()
     uses the defaults — read=parse and cores_fn=cores_for(d, heavy_cores).
+    `top` (the toplevel drv) is excluded from the light list: it is realized
+    last, on its own, so a system config never gets built in the full-cores
+    pre-pass alongside its own packages.
     """
     if cores_fn is None:
         cores_fn = lambda d: cores_for(d, heavy_cores)
@@ -148,8 +153,18 @@ def plan_segments(queue, all_drvs, read=parse, cores_fn=None, heavy_cores="4"):
             segments.append({"drv": d, "name": drv_name(d), "cores": cores_fn(d)})
         done.update(ready)
         left = {d: ds for d, ds in left.items() if d not in done}
-    light = [d for d in sorted(queue) if d not in closure]
+    light = [d for d in sorted(queue) if d not in closure and d != top]
     return heavy_all, closure, segments, light
+
+
+def light_batches(light, batch=LIGHT_BATCH):
+    """chunk-build: split the light pre-pass into argv-sized groups.
+
+    One `nix-store --realise` over a whole system's light drvs (thousands of
+    /nix/store paths) blows the shell argument limit; batch the paths so each
+    invocation stays well under ARG_MAX.
+    """
+    return [light[i:i + batch] for i in range(0, len(light), batch)]
 
 
 def main():
@@ -167,11 +182,12 @@ def main():
         top = out.stdout.strip()
     seen, queue, all_drvs = set(), set(), set()
     walk(top, seen, queue, all_drvs)
-    heavy_all, closure, segments, light = plan_segments(queue, all_drvs, heavy_cores=heavy_cores)
+    heavy_all, closure, segments, light = plan_segments(queue, all_drvs,
+                                                        heavy_cores=heavy_cores, top=top)
     heavy = [d for d in heavy_all if d in queue]
     cmds = []
-    if light:
-        cmds.append({"cmd": f"nix-store --realise {' '.join(light)} --option cores {light_cores} --option max-jobs 1",
+    for batch in light_batches(light):
+        cmds.append({"cmd": f"nix-store --realise {' '.join(batch)} --option cores {light_cores} --option max-jobs 1",
                      "kind": "light"})
     for seg in segments:
         cmds.append({"cmd": f"nix-store --realise {seg['drv']} --option cores {seg['cores']} --option max-jobs 1",
