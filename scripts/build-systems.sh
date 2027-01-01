@@ -25,8 +25,12 @@
 #     # a chat-driven "build this PR": set pr42 keeps its own roots and tag until
 #     # scripts/reconcile.sh retires it after the PR merges and `current` covers it.
 #
-# Deploy proof: a fully successful set pushes tag built-systems-<set>-<UTC ts> at
-# the built sha on TAG_REMOTE (default the upstream repo) and records it in
+# Deploy proof: a fully successful set pushes a tag at the built sha on
+# TAG_REMOTE (default the upstream repo) and records it in
+# $STATE/tags.tsv.  The name encodes the trigger: built-systems-main-* ONLY
+# when the sha is main's tip (that prefix is the workflow's tag filter, so
+# only main-tip builds fire the deploy pipeline on their tag event);
+# everything else is built-systems-<set>-* — proof without a trigger.
 # $STATE/tags.tsv.  The deploy workflow fires only for commits carrying such a
 # tag, and pushing it before the merge means a fast-forward merge lands the tag
 # on main's tip — the merge's own push event deploys.  PUSH_TAG=0 suppresses;
@@ -154,7 +158,18 @@ if [ "$fail" -eq 0 ]; then
     # scripts/reconcile.sh retries the tag every night.
     if [ "${PUSH_TAG:-1}" = "1" ] && [ -n "$sha" ]; then
       TAG_REMOTE="${TAG_REMOTE:-ssh://git@git.pleunetowne.com:2223/mitchpleune/nixflakes.git}"
-      tag="built-systems-$SET-$(date -u +%Y%m%dT%H%M%SZ)"
+      # Tag naming encodes the trigger: built-systems-main-* fires the deploy
+      # pipeline (the workflow filters on exactly that prefix), and is minted
+      # ONLY when the built sha is main's tip.  Tags on PR heads keep the
+      # built-systems-<set>-* name and trigger nothing — the proof still lives
+      # in tags.tsv and the gate's ls-remote; a FF merge carries the tag onto
+      # main's tip and the branch push event deploys.
+      tip="$(git ls-remote "$TAG_REMOTE" refs/heads/main 2>/dev/null | cut -f1)"
+      if [ "$sha" = "$tip" ]; then
+        tag="built-systems-main-$(date -u +%Y%m%dT%H%M%SZ)"
+      else
+        tag="built-systems-$SET-$(date -u +%Y%m%dT%H%M%SZ)"
+      fi
       for t in $(awk -v s="$SET" -F'\t' '$1==s {print $3}' "$STATE/tags.tsv" 2>/dev/null); do
         git push "$TAG_REMOTE" ":refs/tags/$t" >/dev/null 2>&1 \
           && echo "build-systems/$SET: superseded tag $t deleted" \

@@ -194,11 +194,19 @@ while IFS=$'\t' read -r tsha tref; do
   fi
 done <<< "$remote"
 
+main_tip="$(git ls-remote "$TAG_REMOTE" refs/heads/main 2>/dev/null | cut -f1)"
 for kv in $live; do
   if [ "$SKIP_MIRROR" = "1" ]; then break; fi
   s="${kv%%=*}"; sha="${kv#*=}"
   case " $remote_shas " in *" $sha "*) continue ;; esac
-  tag="built-systems-$s-$(date -u +%Y%m%dT%H%M%SZ)"
+  # Same naming rule as build-systems.sh: only main's tip gets the trigger
+  # prefix built-systems-main-*; PR-head sets mint built-systems-<set>-* tags,
+  # which prove the build without firing any pipeline run.
+  if [ -n "$main_tip" ] && [ "$sha" = "$main_tip" ]; then
+    tag="built-systems-main-$(date -u +%Y%m%dT%H%M%SZ)"
+  else
+    tag="built-systems-$s-$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
   note "push tag '$tag' -> $sha (live set '$s' has no tag)"
   if [ "$DRY_RUN" != "1" ]; then
     if git push "$TAG_REMOTE" "$sha:refs/tags/$tag" 2>&1; then

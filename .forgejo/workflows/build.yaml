@@ -8,10 +8,12 @@ name: nixflakes deploy
 # IS the check, and unmerged PR revisions are checked by check-pr.yaml on the PR
 # event itself.
 #
-# How deploys fire: the nightly sweep (or a chat-driven "build this PR") tags the
-# revision BEFORE the merge; a fast-forward merge lands that tag on main's tip,
-# and main's push event deploys it.  Every other run lands on the gate step:
-#   - a pre-merge tag event: commit is not main's tip yet -> skip
+# How deploys fire: the nightly sweep (or a chat-driven "build this PR") tags
+# the revision BEFORE the merge; a fast-forward merge lands that tag on main's
+# tip, and main's push event deploys it.  The tag TRIGGER fires only for
+# built-systems-main-* tags, which build-systems/reconcile mint only on main's
+# tip — PR-head tags (built-systems-pr<N>-*) prove the build but run nothing.
+# Every other run lands on the gate step:
 #   - a main push of an untagged commit (direct push, PR merge that dropped the
 #     tag): nightly builds, roots, and tags the tip, and the tag's own event
 #     deploys it that night
@@ -24,7 +26,11 @@ on:
     branches:
       - main
     tags:
-      - 'built-systems-*'
+      # Only built-systems-main-* — tags that scripts/build-systems.sh mints
+      # exclusively on main's tip.  Pre-merge PR-set tags are named
+      # built-systems-pr<N>-*, so tagging a PR head triggers nothing: this
+      # pipeline only ever runs for commits on main.
+      - 'built-systems-main-*'
   workflow_dispatch:
 
 env:
