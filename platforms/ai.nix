@@ -296,6 +296,11 @@ in
       DISCORD_AUTO_THREAD = "true";
       DISCORD_FREE_RESPONSE_AUTO_THREAD = "true";
       DISCORD_REQUIRE_MENTION = "true";
+      # The webhook adapter's global HMAC secret (gateway/platforms/webhook.py reads
+      # WEBHOOK_SECRET; routes with no own `secret` fall back to it).  The same string is set as
+      # the webhook Secret on git.pleunetowne.com.  LAN-surface bootstrap secret, same posture
+      # as API_SERVER_KEY until the agenix pass.
+      WEBHOOK_SECRET = "5b14959fffa95a606e6609a76ef5199e7fc7b09427a5a4f91a1f1b635d0064a7";
     };
 
     # Merged into $HERMES_HOME/.env at activation, after agenix has decrypted
@@ -347,6 +352,56 @@ in
         enabled = true;
         extra.host = "0.0.0.0";
         extra.port = 8642;
+      };
+
+      # Forgejo mentions: comments on git.pleunetowne.com that @-mention pleunetowne_lab wake an
+      # agent session (gateway/platforms/webhook.py, URL /webhooks/forgejo).  Forgejo sends
+      # GitHub-compatible headers -- `X-GitHub-Event` plus `X-Hub-Signature-256: sha256=<hex>` over
+      # the raw JSON body -- so `signature = "github"` validates with the global WEBHOOK_SECRET
+      # (the same string stored as the webhook Secret on the git host).  Filters keep the route
+      # quiet: only *created* comments that mention the account, never the bot's own replies
+      # (that would echo-loop).  The agent answers into the issue/PR thread itself through the
+      # Forgejo API -- token in ~/.config/forgejo/token on the build VM, which is where the ssh
+      # terminal lands -- so the git thread is the conversation surface and delivery stays the
+      # default `log`.  Coalescing collapses comment bursts on one thread into a single run.
+      platforms.webhook = {
+        enabled = true;
+        extra.port = 8644;
+        extra.routes.forgejo = {
+          signature = "github";
+          filters = [
+            { field = "action"; equals = "created"; }
+            { field = "comment.body"; contains = "@pleunetowne_lab"; }
+            { field = "comment.user.login"; not_equals = "pleunetowne_lab"; }
+          ];
+          coalesce = {
+            key = "{repository.full_name}#{issue.number}";
+            window_seconds = 30;
+            max_wait_seconds = 300;
+          };
+          skills = [ "forgejo-push-for-review" ];
+          toolsets = [ "terminal" "file" "web" ];
+          prompt = ''
+            Forgejo `{event}` event ({action}) on {repository.full_name}.
+            Actor: {comment.user.login}
+            Issue/PR #{issue.number}: {issue.html_url}
+            Comment: {comment.html_url}
+            Comment body:
+            {comment.body}
+
+            You are @pleunetowne_lab on git.pleunetowne.com and this comment mentioned you.
+            Work the thread:
+            1. Read the whole thread: GET /api/v1/repos/{repository.full_name}/issues/{issue.number}/comments
+               with `Authorization: token $(cat ~/.config/forgejo/token)`.
+            2. Reply by POSTing exactly ONE comment to that endpoint with the same auth: markdown,
+               opening with `@{comment.user.login}`. Answer from thread context; if the mention asks
+               for code work, do the work per the forgejo-push-for-review skill (fork branch + PR)
+               and report what landed.
+            3. If the mention is not addressed to you (a bot echo, unrelated noise), post nothing and
+               say so in your final answer.
+            Never post a second comment; never print or paste the token.
+          '';
+        };
       };
 
       # The sandbox is the agent's shell tool, not the process hosting the agent, and it is now a
@@ -834,11 +889,13 @@ in
   # Hermes adds the LAN surface: 8642 is the gateway API server (bearer-key gated by
   # API_SERVER_KEY) and 9119 is the hashboard (basic-auth gated).  Hermes WebUI opens its own 8787
   # through openFirewall above, so it is not listed here; this stays the file's only
-  # `networking.firewall` assignment.
+  # `networking.firewall` assignment.  8644 is the webhook server: HMAC-validated (WEBHOOK_SECRET)
+  # POSTs from the git host on the LAN, which is the same trust surface as the bearer-key API.
   networking.firewall = {
     enable = true;
     allowedTCPPorts = [
       8642
+      8644
       9119
     ];
     allowedUDPPorts = [ 5353 ];
