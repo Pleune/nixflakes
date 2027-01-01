@@ -1,258 +1,81 @@
-name: nixflakes
+name: nixflakes deploy
+# The pipeline is a plain list of deploy jobs gated on one proof: buildvm built
+# the fleet at this commit, verified its GC roots, and pushed a built-systems-*
+# tag there (scripts/build-systems.sh mints it only after a clean set).
+#
+# There is deliberately no check job.  A tagged commit has already passed every
+# audit the old check job ran — building the whole fleet from source on buildvm
+# IS the check, and unmerged PR revisions are checked by check-pr.yaml on the PR
+# event itself.
+#
+# How deploys fire: the nightly sweep (or a chat-driven "build this PR") tags the
+# revision BEFORE the merge; a fast-forward merge lands that tag on main's tip,
+# and main's push event deploys it.  Every other run lands on the gate step:
+#   - a pre-merge tag event: commit is not main's tip yet -> skip
+#   - a main push of an untagged commit (direct push, PR merge that dropped the
+#     tag): nightly builds, roots, and tags the tip, and the tag's own event
+#     deploys it that night
+#   - rebase merges: new sha, identical tree, therefore identical store paths —
+#     nightly reconcile re-points the roots and tags the new tip, which deploys
+#   - workflow_dispatch (Forgejo has no rerun API): gated the same way, by design
+
 on:
   push:
     branches:
       - main
+    tags:
+      - 'built-systems-*'
+  workflow_dispatch:
 
-# Deploy architecture ("buildvm builds everything, hosts pull and activate"):
-# buildvm is the build farm — the agent-driven sweep
-# (scripts/build-systems.sh, launched by the nightly Hermes cron) builds every
-# host toplevel into the root store and
-# publishes it to the signed cache at http://buildvm.home.pleunetowne.com:5000.
-# Deploy jobs on the runner NEVER BUILD: they run tools/deploy-host.sh, which
-# evals the toplevel outPath, probes the cache for it (a miss fails fast with an
-# explicit "build this revision on buildvm" message instead of silently
-# compiling the world on the runner), sshes to the host to `nix copy --from
-# <buildvm cache>`, and activates there.  Switching hosts activate through
-# `deployctl --toplevel $SYS --sha <rev>` — the same guarded sequence the ai gate
-# uses (pin the running generation, arm a guard reboot, switch in a transient
-# unit, poll health, roll back and purge on failure; modules/nixos/deploy
-# publishes each host's health probe, so exit 0 is a health proof and the
-# deploy-* tag is trustworthy).  A host whose running generation predates that
-# module has no deployctl and no probe, so it cannot guard its own first switch
-# — deploy-host.sh does that one activation with plain switch-to-configuration,
-# which installs the guard, and every deploy after it is guarded.  Bare-metal
-# hosts that are only *boot-installed* (nas) or switch themselves via a timed
-# reboot (git-runner1, which runs these jobs) keep `switch-to-configuration
-# boot`.  These NIX_CONFIG overrides beat the host nix.conf only because the
-# daemon trusts the job containers (platforms/git-runner1.nix: trusted-users +=
-# uid:0).  The runner no longer serves a cache itself — nix.pleunetowne.com
-# should forward to buildvm, never back to this host.
 env:
-  NIX_CONFIG: |
+  NIX_CONFIG: |-
     extra-substituters = http://buildvm.home.pleunetowne.com:5000
     extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
 
 jobs:
-  check:
+  deploy:
     runs-on: nix
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [git, immich, nextcloud, notes, llm, jump]
+        include:
+          # nas is boot-installed; git-runner1 additionally schedules its own
+          # reboot because it runs this very job (tools/deploy-host.sh).
+          - host: nas
+            boot: '1'
+          - host: git-runner1
+            boot: '1'
+            reboot: '1'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Check (daemon mode, plain --no-build)
-        run: |
-          # nix 2.35 realizes store-path contexts at eval time: flake inputs
-          # interpolated into strings get materialized as nested
-          # <hash>-<hash>-source copies during `nix flake check --no-build`.
-          # Every such path is cache-served (the secrets-nested one only by
-          # buildvm), and the runner's job user is trusted (uid:0, PR #51), so
-          # the NIX_CONFIG extra-substituters above actually apply and the
-          # daemon substitutes them itself.  Eval-born .drv files are written
-          # by the daemon during derivation creation — creation, not a build,
-          # which --no-build does not gate.  The flake must therefore only
-          # embed contexts caches can serve (see live-deploy.nix's
-          # unsafeDiscardStringContext); there is deliberately no
-          # materialization phase here.
-          # The loop below is a guard against poisoned registrations only:
-          # re-substitute the complained-about path from a cache (never delete
-          # — referrers include the running system), then retry.
-          CACHES="http://buildvm.home.pleunetowne.com:5000 https://cache.nixos.org"
-          for attempt in 1 2 3 4 5 6 7 8; do
-            if out=$(nix flake check --accept-flake-config --no-build --no-update-lock-file 2>&1); then
-              printf '%s\n' "$out"; exit 0
-            fi
-            printf '%s\n' "$out" >&2
-            bad=$(printf '%s\n' "$out" | grep -E "is not valid|is not a valid store path|cannot substitute path" \
-                  | grep -oE "/nix/store/[a-z0-9]{32}-[^'\" ]+" | sort -u) || true
-            fixed=0
-            for p in $bad; do
-              for cache in $CACHES; do
-                if nix copy --from "$cache" "$p" 2>/dev/null; then
-                  echo "re-substituted $p from $cache"; fixed=1; break
-                fi
-              done
-            done
-            [ "$fixed" = 1 ] || { echo "::error::check failed and no listed path could be re-substituted"; exit 1; }
-          done
-          echo "::error::check still failing after 8 repair rounds"; exit 1
+      - uses: actions/checkout@v3
 
-  deploy-git:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Deploy
+      - name: Gate — deploy only a tagged main tip
         run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/build-systems.sh); the runner only
-          # evals the path and probes the cache.  The host pulls the closure and
-          # activates through deployctl — health-guarded, with rollback + purge on a
-          # sick generation — so exit 0 here is a health proof, not just a switch.
-          bash tools/deploy-host.sh git '${{ github.sha }}'
-      - name: Tag deploy
-        run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-git
-          git push origin deploy-git --force
+          sha='${{ github.sha }}'
+          tip=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$sha" != "$tip" ]; then
+            echo "gate: $sha is not main's tip — skipping (nightly builds, roots, and tags it)"
+            exit 0
+          fi
+          if git ls-remote --tags origin 'refs/tags/built-systems-*' | awk '{print $1}' | grep -qx "$sha"; then
+            echo "gate: $sha carries a built-systems tag — deploying"
+            echo "DEPLOY=1" >> "$GITHUB_ENV"
+          else
+            echo "gate: main's tip $sha has no built-systems tag — not built+rooted yet; skipping (nightly covers it)"
+          fi
+          if [ "${{ matrix.boot }}" = "1" ]; then echo "DEPLOY_MODE=boot" >> "$GITHUB_ENV"; fi
+          if [ "${{ matrix.reboot }}" = "1" ]; then echo "DEPLOY_REBOOT=1" >> "$GITHUB_ENV"; fi
 
-  deploy-immich:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
       - name: Deploy
+        if: env.DEPLOY == '1'
         run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/build-systems.sh); the runner only
-          # evals the path and probes the cache.  The host pulls the closure and
-          # activates through deployctl — health-guarded, with rollback + purge on a
-          # sick generation — so exit 0 here is a health proof, not just a switch.
-          bash tools/deploy-host.sh immich '${{ github.sha }}'
-      - name: Tag deploy
-        run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-immich
-          git push origin deploy-immich --force
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key
+          chmod 600 deploy.key
+          bash tools/deploy-host.sh '${{ matrix.host }}' '${{ github.sha }}'
 
-  deploy-nextcloud:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Deploy
-        run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/build-systems.sh); the runner only
-          # evals the path and probes the cache.  The host pulls the closure and
-          # activates through deployctl — health-guarded, with rollback + purge on a
-          # sick generation — so exit 0 here is a health proof, not just a switch.
-          bash tools/deploy-host.sh nextcloud '${{ github.sha }}'
       - name: Tag deploy
+        if: env.DEPLOY == '1'
         run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-nextcloud
-          git push origin deploy-nextcloud --force
-
-  deploy-llm:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Deploy
-        run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/build-systems.sh); the runner only
-          # evals the path and probes the cache.  The host pulls the closure and
-          # activates through deployctl — health-guarded, with rollback + purge on a
-          # sick generation — so exit 0 here is a health proof, not just a switch.
-          bash tools/deploy-host.sh llm '${{ github.sha }}'
-      - name: Tag deploy
-        run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-llm
-          git push origin deploy-llm --force
-
-  deploy-jump:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Deploy
-        run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/build-systems.sh); the runner only
-          # evals the path and probes the cache.  The host pulls the closure and
-          # activates through deployctl — health-guarded, with rollback + purge on a
-          # sick generation — so exit 0 here is a health proof, not just a switch.
-          bash tools/deploy-host.sh jump '${{ github.sha }}'
-      - name: Tag deploy
-        run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-jump
-          git push origin deploy-jump --force
-
-  deploy-notes:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Deploy
-        run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # buildvm built this revision (scripts/build-systems.sh); the runner only
-          # evals the path and probes the cache.  The host pulls the closure and
-          # activates through deployctl — health-guarded, with rollback + purge on a
-          # sick generation — so exit 0 here is a health proof, not just a switch.
-          bash tools/deploy-host.sh notes '${{ github.sha }}'
-      - name: Tag deploy
-        run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-notes
-          git push origin deploy-notes --force
-
-  deploy-nas:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Deploy
-        run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.nas.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@nas.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          ssh -i deploy.key -o StrictHostKeychecking=no root@nas.home.pleunetowne.com \
-            "'$SYS/bin/switch-to-configuration' boot"
-      - name: Tag deploy
-        run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-nas
-          git push origin deploy-nas --force
-
-  deploy-git-runner1:
-    runs-on: nix
-    needs: check
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Deploy
-        run: |
-          echo "${{ secrets.DEPLOY_SSH_KEY }}" > deploy.key && chmod 600 deploy.key
-          # Architecture: buildvm builds everything (nightly tier b + the
-          # agent-driven publish sweep).  The runner NEVER builds — it only evals
-          # the toplevel path, then the host pulls the closure from the
-          # buildvm cache and activates itself.
-          SYS=$(nix eval --raw --accept-flake-config --no-update-lock-file ".#nixosConfigurations.git-runner1.config.system.build.toplevel.outPath")
-          ssh -i deploy.key -o StrictHostKeychecking=no root@git-runner1.home.pleunetowne.com \
-            "nix copy --from http://buildvm.home.pleunetowne.com:5000 '$SYS'" \
-            || { echo "::error::buildvm cache does not have $SYS yet — buildvm must build this revision (publish sweep / nightly) before deploying"; exit 1; }
-          ssh -i deploy.key -o StrictHostKeychecking=no root@git-runner1.home.pleunetowne.com \
-            "'$SYS/bin/switch-to-configuration' boot"
-          ssh -i deploy.key -o StrictHostKeychecking=no git-runner1.home.pleunetowne.com 'systemctl reboot --when="+1 hour"'
-      - name: Tag deploy
-        run: |
-          git config user.name "$(git log -1 --pretty=format:'%an')"
-          git config user.email "$(git log -1 --pretty=format:'%ae')"
-          git tag -f deploy-git-runner1
-          git push origin deploy-git-runner1 --force
-          git tag "deploy-git-runner1-$(date +'%Y%m%d%H%M%S')"
-          git push origin "deploy-git-runner1-$(date +'%Y%m%d%H%M%S')"
+          git tag -f deploy-${{ matrix.host }}
+          git push origin deploy-${{ matrix.host }} --force
