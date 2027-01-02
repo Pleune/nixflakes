@@ -534,6 +534,12 @@
   nixflakes.deploy = {
     enable = true;
     healthUnits = [ "loki" "incus" ];
+    # GRUB with mirrored boots, not systemd-boot: deployctl's loader pin can't
+    # work here, and a guard reboot on GRUB boots the newest generation — it
+    # could only surprise the operator, never walk anything back.  Opt out: the
+    # rollback stays the live switch-back, and CI deploys never schedule a
+    # reboot on this host (a reboot here bounces every incus guest).
+    bootPin = false;
   };
 
   system.stateVersion = lib.mkForce "24.11";

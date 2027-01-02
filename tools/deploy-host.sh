@@ -69,13 +69,12 @@ ssh "${SSH_OPTS[@]}" "root@$FQDN" \
 # existed; the switch itself installs deployctl + probes, so every deploy after
 # it takes the guarded path and this branch retires once the fleet has rolled
 # forward.
-# Activation modes.  Default is the guarded live switch (below).  DEPLOY_MODE=boot
-# is for hosts that are only ever boot-installed (nas): arm the bootloader entry
-# and let the next reboot carry it — no deployctl guard, because an unattended
-# boot cannot poll a probe and roll back over ssh mid-boot.  DEPLOY_REBOOT=1
-# schedules that reboot instead of forcing one: git-runner1 runs these very jobs,
-# so an immediate reboot would kill the workflow before its tag push lands; +1h
-# lets the job finish first.
+# Activation modes.  Default is the guarded live switch (below): deployctl arms
+# a timed reboot guard and cancels it once health passes — a healthy deploy
+# restarts nothing.  DEPLOY_MODE=boot is for hosts whose live switch would kill
+# the very job deploying it: git-runner1 runs these jobs, so activation there
+# arms the bootloader entry instead, and DEPLOY_REBOOT=1 schedules the reboot
+# +1h later, after the deploy tag push has landed.
 if [ "${DEPLOY_MODE:-switch}" = "boot" ]; then
   ssh "${SSH_OPTS[@]}" "root@$FQDN" "'$SYS/bin/switch-to-configuration' boot"
   if [ "${DEPLOY_REBOOT:-0}" = "1" ]; then

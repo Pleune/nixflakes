@@ -38,9 +38,14 @@ jobs:
         boot: ["0"]
         reboot: ["0"]
         include:
-          - host: nas
-            boot: "1"
-            reboot: "0"
+          # Only git-runner1 stays boot-only: a live switch there restarts the
+          # runner running this very job, so boot mode arms the bootloader entry
+          # and the reboot lands +1h later, after the deploy tag push has landed.
+          # nas used to be boot=1 too — its deploys only armed a GRUB entry that
+          # some later reboot carried, bouncing every incus guest at once (Jan 2:
+          # jump, immich, jellyfin stayed down).  deployctl now lives on nas, so
+          # it takes the guarded live switch like the rest: a healthy deploy
+          # restarts nothing and reboots nobody.
           - host: git-runner1
             boot: "1"
             reboot: "1"
@@ -57,8 +62,9 @@ jobs:
         extra-substituters = http://buildvm.home.pleunetowne.com:5000
         extra-trusted-public-keys = buildvm:FxGvssNHWQorQb+T9risF/IWNZ2h/SWY1jqcM2dhh6U=
       DEPLOY_SSH_OPTS: "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null"
-      # nas reboots on its own via deployctl's armed guard, so its switch must
-      # NOT also reboot.  git-runner1 predates deployctl (boot-only) and must.
+      # boot == "1" is git-runner1 only (see matrix).  Every other host runs the
+      # guarded live switch: deployctl arms its reboot guard and cancels it when
+      # health passes — a healthy deploy never reboots the host.
       DEPLOY_MODE: "${{ matrix.boot == '1' && 'boot' || 'switch' }}"
       DEPLOY_REBOOT: "${{ matrix.reboot }}"
     steps:
