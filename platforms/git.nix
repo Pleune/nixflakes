@@ -107,6 +107,15 @@ in
         HTTP_PORT = forgejoPort;
         SSH_PORT = 2223;
       };
+      # Hermes mentions (@pleunetowne_lab in issue/PR comments) are delivered
+      # by webhook to the ai gateway on the LAN
+      # (http://ai.home.pleunetowne.com:8644/webhooks/forgejo).
+      # Forgejo 17 replaced ALLOW_PRIVATE_ADDRESS with ALLOWED_HOST_LIST and
+      # defaults it to "external", whose dialer refuses RFC1918 targets — the
+      # task is queued but never attempted.  "private" re-enables LAN delivery.
+      "webhook" = {
+        ALLOWED_HOST_LIST = "external,private";
+      };
       mailer = {
         ENABLED = true;
         FROM = "git@pleunetowne.com";
